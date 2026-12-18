@@ -54,7 +54,7 @@
           <span class="nav-label">偏好设置</span>
         </button>
         <button id="btn-open-version" class="version-pill" title="点击检查线上新版本">
-          <span id="sidebar-version-text">v1.1.3</span>
+          <span id="sidebar-version-text">v1.1.7</span>
           <span id="sidebar-update-label" class="version-link">检查更新</span>
         </button>
       </div>
@@ -270,20 +270,20 @@
                 </div>
                 <div class="editor-controls">
                   <div class="ctrl-item">
-                    <label>字号微调 <span id="lbl-font-scale">100%</span></label>
+                    <label>字号微调 <span id="lbl-font-scale" class="resettable-val" title="双击恢复默认 100%">100%</span></label>
                     <div class="ctrl-inline">
-                      <input id="rng-font-scale" type="range" min="0.7" max="1.25" step="0.02" value="1.0" />
+                      <input id="rng-font-scale" type="range" min="0.7" max="1.25" step="0.02" value="1.0" title="双击滑条恢复默认 100%" />
                       <button id="btn-apply-lang-scale" class="btn btn-ghost btn-xs" title="将该字号比例应用到全片所有字幕（受同步全7语种开关控制）">应用全片</button>
                     </div>
                   </div>
                   <div class="ctrl-row">
                     <div class="ctrl-item">
-                      <label>微调水平 <span id="lbl-off-x">0%</span></label>
-                      <input id="rng-off-x" type="range" min="-0.3" max="0.3" step="0.01" value="0" />
+                      <label>微调水平 <span id="lbl-off-x" class="resettable-val" title="双击归零 (0%)">0%</span></label>
+                      <input id="rng-off-x" type="range" min="-0.3" max="0.3" step="0.01" value="0" title="双击滑条归零 (0%)" />
                     </div>
                     <div class="ctrl-item">
-                      <label>微调垂直 <span id="lbl-off-y">0%</span></label>
-                      <input id="rng-off-y" type="range" min="-0.3" max="0.3" step="0.01" value="0" />
+                      <label>微调垂直 <span id="lbl-off-y" class="resettable-val" title="双击归零 (0%)">0%</span></label>
+                      <input id="rng-off-y" type="range" min="-0.3" max="0.3" step="0.01" value="0" title="双击滑条归零 (0%)" />
                     </div>
                   </div>
                 </div>
@@ -335,8 +335,8 @@
                   </div>
                 </div>
                 <div id="shot-slider-row" class="shot-slider-row">
-                  <label id="shot-slider-label">水平焦点偏移：<span id="lbl-shot-val">0%</span></label>
-                  <input id="rng-shot-val" type="range" min="-1" max="1" step="0.05" value="0" />
+                  <label id="shot-slider-label">水平焦点偏移：<span id="lbl-shot-val" class="resettable-val" title="双击恢复默认">0%</span></label>
+                  <input id="rng-shot-val" type="range" min="-1" max="1" step="0.05" value="0" title="双击滑条恢复默认" />
                 </div>
                 <div id="shot-filmstrip" class="shot-filmstrip"></div>
               </div>

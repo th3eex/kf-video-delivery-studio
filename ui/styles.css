@@ -209,6 +209,8 @@ input:focus, textarea:focus, select:focus {
   color: var(--accent);
 }
 .version-link { color: var(--accent); font-weight: 600; }
+.resettable-val { cursor: pointer; border-radius: 4px; padding: 0 3px; transition: background 0.15s, color 0.15s; }
+.resettable-val:hover { background: var(--accent-soft); color: var(--accent); }
 .pref-divider {
   margin-top: 4px;
   padding-top: 10px;

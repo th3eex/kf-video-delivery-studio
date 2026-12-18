@@ -1,10 +1,17 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.6",
-  "build": "20261218.8",
+  "version": "1.1.7",
+  "build": "20261218.9",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.7",
+      "date": "2026-12-18",
+      "highlights": [
+        "人工校对台新增「双击滑条/数值一键归零」：双击微调水平、微调垂直或竖屏水平焦点滑条立即恢复 0%，双击字号微调或自由缩放立即恢复 100%"
+      ]
+    },
     {
       "version": "1.1.6",
       "date": "2026-12-18",

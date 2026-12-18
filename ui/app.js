@@ -710,14 +710,14 @@ function renderShotPanel() {
     slider.max = "1";
     slider.step = "0.05";
     slider.value = activeShot.offset_x;
-    $("#shot-slider-label").innerHTML = `镜头 #${activeShot.index} 水平焦点偏移（左←中→右）：<span id="lbl-shot-val">${Math.round(activeShot.offset_x * 100)}%</span>`;
+    $("#shot-slider-label").innerHTML = `镜头 #${activeShot.index} 水平焦点偏移（左←中→右）：<span id="lbl-shot-val" class="resettable-val" title="双击归零 (0%)">${Math.round(activeShot.offset_x * 100)}%</span>`;
   } else if (activeShot.mode === "custom_scale") {
     sliderRow.classList.remove("hidden");
     slider.min = "0.55";
     slider.max = "1.0";
     slider.step = "0.03";
     slider.value = activeShot.scale;
-    $("#shot-slider-label").innerHTML = `镜头 #${activeShot.index} 画面缩放比例：<span id="lbl-shot-val">${Math.round(activeShot.scale * 100)}%</span>`;
+    $("#shot-slider-label").innerHTML = `镜头 #${activeShot.index} 画面缩放比例：<span id="lbl-shot-val" class="resettable-val" title="双击恢复默认 (100%)">${Math.round(activeShot.scale * 100)}%</span>`;
   } else {
     sliderRow.classList.add("hidden");
   }
@@ -1404,6 +1404,25 @@ function bindEvents() {
   $("#rng-off-x").addEventListener("input", () => triggerSubSave(false));
   $("#rng-off-y").addEventListener("input", () => triggerSubSave(false));
 
+  // Double-click any adjustment slider (or its value label) to snap back to default (0% / 100%)
+  const bindSubSliderReset = (rngSel, lblSel, defaultVal, labelText, toastMsg) => {
+    const resetFn = () => {
+      if (!state.project) return;
+      clearTimeout(editDebounce);
+      const rng = $(rngSel);
+      const lbl = $(lblSel);
+      if (rng) rng.value = String(defaultVal);
+      if (lbl) lbl.textContent = labelText;
+      saveCurrentSubtitleEdit({ includeText: false });
+      showToast(toastMsg, 1800);
+    };
+    $(rngSel)?.addEventListener("dblclick", resetFn);
+    $(lblSel)?.addEventListener("dblclick", resetFn);
+  };
+  bindSubSliderReset("#rng-font-scale", "#lbl-font-scale", 1.0, "100%", "字号微调已恢复默认 (100%)");
+  bindSubSliderReset("#rng-off-x", "#lbl-off-x", 0, "0%", "微调水平已归零 (0%)");
+  bindSubSliderReset("#rng-off-y", "#lbl-off-y", 0, "0%", "微调垂直已归零 (0%)");
+
   $$("#snap-preset-btns .snap-btn").forEach((b) => {
     b.onclick = () => {
       $("#rng-off-x").value = "0";
@@ -1498,6 +1517,26 @@ function bindEvents() {
       requestPreview(true);
     }, 180);
   });
+  const resetShotSlider = async () => {
+    if (!state.project || !state.reviewShotId) return;
+    const sh = state.project.shots.find((s) => s.id === state.reviewShotId);
+    if (!sh) return;
+    clearTimeout(shotDebounce);
+    const isScale = sh.mode === "custom_scale";
+    const defVal = isScale ? 1.0 : 0.0;
+    $("#rng-shot-val").value = String(defVal);
+    const lbl = $("#lbl-shot-val");
+    if (lbl) lbl.textContent = `${Math.round(defVal * 100)}%`;
+    const body = isScale ? { shot_id: sh.id, scale: defVal } : { shot_id: sh.id, offset_x: defVal };
+    const { shots, saved_at, undo } = await api("/api/project/update-shot", body);
+    state.project.shots = shots;
+    if (saved_at) markAutoSaved(saved_at);
+    updateUndoButtons(undo);
+    requestPreview(true);
+    showToast(isScale ? "自由缩放已恢复默认 (100%)" : "水平焦点偏移已归零 (0%)", 1800);
+  };
+  $("#rng-shot-val").addEventListener("dblclick", resetShotSlider);
+  $("#shot-slider-label").addEventListener("dblclick", resetShotSlider);
 
   // Library actions
   $("#btn-save-library").onclick = saveLibraryChanges;
