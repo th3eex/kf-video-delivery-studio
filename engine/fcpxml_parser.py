@@ -199,19 +199,31 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
     max_win = seq_dur if seq_dur > 0 else Fraction(36000)
     _collect_spine_spans(main_spine, Fraction(0), Fraction(0), Fraction(0), max_win, depth=0)
 
-    # Fallback: if main_spine only had 1 clip/gap (e.g. editors who stack B-roll shots on lane="1" above a gap),
-    # inspect connected video clips on upper lanes and derive shot cut boundaries.
+    # Fallback: if main_spine only had 1 clip/gap (e.g. editors who stack video shots on lane="1" or inside
+    # a secondary storyline <spine lane="1"> above a <gap>), derive exact shot cut boundaries while ignoring
+    # adjustment layers, overlays, watermarks, endings, and audio-only tracks.
     if len(raw_shot_spans) <= 1:
-        upper_cuts: List[Tuple[float, float, str]] = []
-        skip_kw = ("片尾", "角标", "ai标识", "ai-标识", "watermark", "ending", "outro", "bgm", "music", "audio", "sfx")
-        for child in main_spine:
-            c_off = parse_fcpxml_time(child.attrib.get("offset"))
-            c_st = parse_fcpxml_time(child.attrib.get("start"))
-            for sub_el in child:
-                if sub_el.tag not in ("asset-clip", "clip", "video", "ref-clip", "mc-clip", "sync-clip"):
+        upper_cuts: List[Tuple[float, float, str, int]] = []
+        skip_kw = (
+            "片尾", "角标", "ai标识", "ai-标识", "调整片段", "adjustment", "自定",
+            "watermark", "ending", "outro", "bgm", "music", "audio", "sfx",
+        )
+        video_tags = ("asset-clip", "clip", "video", "ref-clip", "mc-clip", "sync-clip")
+
+        def _collect_upper_video(parent_el: ET.Element, parent_tl: Fraction, parent_st: Fraction, inherited_lane: int = 0) -> None:
+            for sub_el in parent_el:
+                if sub_el.attrib.get("enabled", "1") == "0":
                     continue
-                lane = int(sub_el.attrib.get("lane", "0") or "0")
-                if lane <= 0 or sub_el.attrib.get("enabled", "1") == "0":
+                lane = int(sub_el.attrib.get("lane", str(inherited_lane)) or str(inherited_lane))
+                if sub_el.tag == "spine" and lane > 0:
+                    sp_off = parse_fcpxml_time(sub_el.attrib.get("offset"))
+                    sp_tl = parent_tl + (sp_off - parent_st)
+                    _collect_upper_video(sub_el, sp_tl, Fraction(0), inherited_lane=lane)
+                    continue
+                if sub_el.tag not in video_tags or lane <= 0:
+                    continue
+                role = (sub_el.attrib.get("role") or "").lower()
+                if "adjustment" in role:
                     continue
                 sname = sub_el.attrib.get("name", "")
                 low_n = sname.lower()
@@ -221,22 +233,29 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
                 s_dur = parse_fcpxml_time(sub_el.attrib.get("duration"))
                 if s_dur < Fraction(1, 3):
                     continue
-                tl_s = round(float(c_off + (s_off - c_st)), 3)
+                tl_s = round(float(parent_tl + (s_off - parent_st)), 3)
                 tl_e = round(tl_s + float(s_dur), 3)
                 if tl_e > tl_s + 0.25:
-                    upper_cuts.append((max(0.0, tl_s), tl_e, sname))
+                    upper_cuts.append((max(0.0, tl_s), tl_e, sname, lane))
+
+        for child in main_spine:
+            c_off = parse_fcpxml_time(child.attrib.get("offset"))
+            c_st = parse_fcpxml_time(child.attrib.get("start"))
+            _collect_upper_video(child, c_off, c_st, inherited_lane=0)
+
         if len(upper_cuts) >= 2:
-            # Build clean non-overlapping shot boundaries from upper-lane cuts
-            pts = sorted({0.0, *[s for s, _, _ in upper_cuts], *[e for _, e, _ in upper_cuts]})
+            # Prefer real base-layer camera cuts (lowest lane first) for clean naming
+            upper_cuts.sort(key=lambda x: (x[3], x[0]))
+            pts = sorted({0.0, *[s for s, _, _, _ in upper_cuts], *[e for _, e, _, _ in upper_cuts]})
             merged_pts = [pts[0]]
             for p in pts[1:]:
-                if p - merged_pts[-1] >= 0.4:
+                if p - merged_pts[-1] >= 0.35:
                     merged_pts.append(p)
             if len(merged_pts) >= 3:
                 raw_shot_spans = []
                 for a, b in zip(merged_pts[:-1], merged_pts[1:]):
                     mid = (a + b) / 2.0
-                    lbl = next((n for s, e, n in upper_cuts if s <= mid <= e), "")
+                    lbl = next((n for s, e, n, _ in upper_cuts if s <= mid <= e), "")
                     raw_shot_spans.append((round(a, 3), round(b, 3), lbl))
 
     for st_s, ed_s, sname in raw_shot_spans:

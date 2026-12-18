@@ -1,10 +1,17 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.11",
-  "build": "20261218.13",
+  "version": "1.1.12",
+  "build": "20261218.14",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.12",
+      "date": "2026-12-18",
+      "highlights": [
+        "优化主轨为空白 <gap> 时的上方轨道镜头解析：自动过滤「调整片段 (role=adjustments)」调色层，完整支持次级故事线 (<spine lane>=1>) 展开并保留真实相机镜头名称"
+      ]
+    },
     {
       "version": "1.1.11",
       "date": "2026-12-18",
