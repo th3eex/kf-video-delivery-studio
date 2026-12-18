@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## v1.1.5 (2026-12-18 · Build 20261218.7)
+
+- 修复公司/代理共享出口 IP 频繁请求 `api.github.com` 触发 HTTP 403 限流的问题：公开仓库默认优先走 GitHub Release 静态 CDN 直链（`releases/latest/download/latest.json`），零限流、无需填写 Token。
+
 ## v1.1.4 (2026-12-18 · Build 20261218.6)
 
 - **真正零依赖开箱即用**：全量分享包直接内置 Apple Silicon 原生静态版 FFmpeg 9.1 与 FFprobe（仅依赖 macOS 系统框架），同事电脑无需安装 Homebrew 或 FFmpeg 即可直接渲染。

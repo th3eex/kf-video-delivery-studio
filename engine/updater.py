@@ -58,6 +58,17 @@ def _http_get_json(url: str, token: str = "", timeout: int = 12) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _parse_github_owner_repo(repo_or_url: str) -> Optional[Tuple[str, str]]:
+    s = (repo_or_url or "").strip().rstrip("/")
+    gh_m = re.match(r"^https?://github\.com/([^/]+)/([^/]+?)(?:\.git|/releases.*)?$", s, re.I)
+    if gh_m:
+        return gh_m.group(1), gh_m.group(2)
+    short_m = re.match(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$", s)
+    if short_m:
+        return short_m.group(1), short_m.group(2)
+    return None
+
+
 def _resolve_release_source(repo_or_url: str) -> Tuple[str, str]:
     """Return (provider, api_url) for GitHub, Gitee, or custom latest.json URL."""
     s = (repo_or_url or "").strip().rstrip("/")
@@ -67,22 +78,15 @@ def _resolve_release_source(repo_or_url: str) -> Tuple[str, str]:
     if s.endswith(".json"):
         return "json", s
 
-    # GitHub URL or shorthand `owner/repo`
-    gh_m = re.match(r"^https?://github\.com/([^/]+)/([^/]+?)(?:\.git|/releases.*)?$", s, re.I)
-    if gh_m:
-        owner, repo = gh_m.group(1), gh_m.group(2)
+    gh = _parse_github_owner_repo(s)
+    if gh:
+        owner, repo = gh
         return "github", f"https://api.github.com/repos/{owner}/{repo}/releases/latest"
 
     gt_m = re.match(r"^https?://gitee\.com/([^/]+)/([^/]+?)(?:\.git|/releases.*)?$", s, re.I)
     if gt_m:
         owner, repo = gt_m.group(1), gt_m.group(2)
         return "gitee", f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/latest"
-
-    # Shorthand owner/repo defaults to GitHub
-    short_m = re.match(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$", s)
-    if short_m:
-        owner, repo = short_m.group(1), short_m.group(2)
-        return "github", f"https://api.github.com/repos/{owner}/{repo}/releases/latest"
 
     raise ValueError("更新源地址格式无法识别，请填写 Gitee/GitHub 仓库链接或 latest.json 地址")
 
@@ -128,6 +132,47 @@ def check_for_updates(repo_or_url: str, token: str = "") -> Dict[str, Any]:
     local_ver = local_info.get("version", "1.0.0")
 
     provider, api_url = _resolve_release_source(repo_or_url)
+    gh_pair = _parse_github_owner_repo(repo_or_url) if provider == "github" else None
+
+    # For public GitHub repos (no token), prefer direct static release CDN `latest.json`:
+    # Zero API rate limit (completely avoids shared office/VPN IP HTTP 403 rate limits!).
+    if provider == "github" and gh_pair and not token:
+        owner, repo = gh_pair
+        direct_manifest_url = f"https://github.com/{owner}/{repo}/releases/latest/download/latest.json"
+        LOGGER.info("Updater", f"正在检查更新 (github-cdn): {direct_manifest_url}")
+        try:
+            mf = _http_get_json(direct_manifest_url, token="", timeout=12)
+            remote_ver = str(mf.get("version", "")).lstrip("vV")
+            if remote_ver:
+                asset_name = str(mf.get("asset_name", "")).strip()
+                download_url = str(mf.get("download_url", "")).strip()
+                if not download_url and asset_name:
+                    download_url = f"https://github.com/{owner}/{repo}/releases/latest/download/{asset_name}"
+                ch = mf.get("changelog") or []
+                notes_lines = ch if isinstance(ch, list) else [str(ch)]
+                asset_size = int(mf.get("size") or 0)
+                has_update = bool(is_newer_version(remote_ver, local_ver))
+                result = {
+                    "provider": "github",
+                    "local_version": local_ver,
+                    "remote_version": remote_ver,
+                    "has_update": has_update,
+                    "release_date": str(mf.get("release_date", "")),
+                    "changelog": notes_lines[:20],
+                    "download_url": download_url,
+                    "asset_name": asset_name,
+                    "asset_size_mb": round(asset_size / (1024 * 1024), 2) if asset_size else None,
+                    "sha256": str(mf.get("sha256", "")).strip().lower(),
+                    "release_page": f"https://github.com/{owner}/{repo}/releases/latest",
+                }
+                LOGGER.info(
+                    "Updater",
+                    f"检查更新完成 (CDN直链)：本地 v{local_ver} vs 远端 v{remote_ver} -> {'有新版本' if has_update else '已是最新'}",
+                )
+                return result
+        except Exception as e:
+            LOGGER.warn("Updater", f"GitHub CDN 直链读取 latest.json 未命中，回退至 API 检查: {e}")
+
     LOGGER.info("Updater", f"正在检查更新 ({provider}): {api_url}")
 
     try:
@@ -135,8 +180,13 @@ def check_for_updates(repo_or_url: str, token: str = "") -> Dict[str, Any]:
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise ValueError("未找到该仓库的 Release（请确认仓库地址正确，且已发布至少一个 Release）")
-        if e.code in (401, 403):
-            raise ValueError(f"仓库访问受限 (HTTP {e.code})：如为私有仓库请在偏好设置填写访问 Token")
+        if e.code == 403:
+            rem = (e.headers.get("X-RateLimit-Remaining") or "").strip() if e.headers else ""
+            if rem == "0":
+                raise ValueError("GitHub API 当前共享 IP 限流 (HTTP 403)，请稍后重试或在偏好设置填写 GitHub Token")
+            raise ValueError("仓库访问受限 (HTTP 403)：可能是当前网络节点被限流或仓库为私有，可稍后重试或填写访问 Token")
+        if e.code == 401:
+            raise ValueError("身份认证失败 (HTTP 401)：请检查偏好设置中的访问 Token 是否有效")
         raise ValueError(f"检查更新请求失败: HTTP {e.code}")
     except Exception as e:
         raise ValueError(f"无法连接更新服务器: {e}")

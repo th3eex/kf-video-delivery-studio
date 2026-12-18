@@ -1,10 +1,17 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.4",
-  "build": "20261218.6",
+  "version": "1.1.5",
+  "build": "20261218.7",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.5",
+      "date": "2026-12-18",
+      "highlights": [
+        "修复多人共享办公网络/代理节点检查更新时触发 GitHub API HTTP 403 限流的问题：优先走 GitHub Release 静态 CDN 直链读取 latest.json，彻底零限流、免 Token"
+      ]
+    },
     {
       "version": "1.1.4",
       "date": "2026-12-18",
