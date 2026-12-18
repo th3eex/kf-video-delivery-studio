@@ -1,0 +1,377 @@
+"""FCPXML / .fcpxmld (and SRT fallback) parser.
+
+Accurately extracts:
+1. Main timeline shots (per-clip cut timestamps for per-shot vertical reframing)
+2. Valid subtitle titles (filtering out zoom/effect titles with no text), exact global timestamps
+   including nested Secondary Storyline (<spine>) offsets, FCP (X, Y) coordinates, alignment & font
+3. Ending animation start timestamp (T_end) if present
+4. AI badge overlay time ranges if present
+"""
+
+import os
+import re
+import xml.etree.ElementTree as ET
+from fractions import Fraction
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+def parse_fcpxml_time(s: Optional[str]) -> Fraction:
+    if not s:
+        return Fraction(0)
+    s = s.strip()
+    if s.endswith("s"):
+        s = s[:-1]
+    if "/" in s:
+        num, den = s.split("/", 1)
+        return Fraction(int(num), int(den))
+    return Fraction(float(s)).limit_denominator(1_000_000)
+
+
+def resolve_fcpxml_path(path_str: str) -> Path:
+    p = Path(path_str)
+    if p.is_dir():
+        info = p / "Info.fcpxml"
+        if info.exists():
+            return info
+        for child in p.iterdir():
+            if child.suffix.lower() == ".fcpxml":
+                return child
+    return p
+
+
+def parse_srt(path: Path) -> Dict[str, Any]:
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    blocks = re.split(r"\r?\n\r?\n+", text.strip())
+    subtitles = []
+    time_re = re.compile(
+        r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})"
+    )
+
+    def to_sec(h, m, s, ms):
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        m = None
+        body_start = 0
+        for idx, ln in enumerate(lines):
+            m = time_re.search(ln)
+            if m:
+                body_start = idx + 1
+                break
+        if not m:
+            continue
+        st = to_sec(*m.groups()[:4])
+        ed = to_sec(*m.groups()[4:])
+        body = "\n".join(lines[body_start:]).strip()
+        if not body:
+            continue
+        subtitles.append({
+            "index": len(subtitles) + 1,
+            "start": round(st, 3),
+            "end": round(ed, 3),
+            "duration": round(max(0.1, ed - st), 3),
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "source_text": body,
+            "fcp_x": -760.0,
+            "fcp_y": -415.0,
+            "align": "left",
+            "is_custom_pos": False,
+            "font_family": "Source Han Sans CN",
+            "font_size": 45.0,
+        })
+
+    return {
+        "source_type": "srt",
+        "project_name": path.stem,
+        "fps": 25.0,
+        "width": 3840,
+        "height": 2160,
+        "subtitles": subtitles,
+        "shots": [],
+        "ending_start": None,
+        "ending_timing": None,
+        "watermark_timing": None,
+        "ai_badges": [],
+    }
+
+
+def parse_timeline_file(path_str: str) -> Dict[str, Any]:
+    path = resolve_fcpxml_path(path_str)
+    if not path.exists():
+        raise FileNotFoundError(f"时间轴文件不存在: {path}")
+
+    if path.suffix.lower() == ".srt":
+        return parse_srt(path)
+
+    tree = ET.parse(path)
+    root = tree.getroot()
+
+    # Map format IDs to resolution & fps
+    formats: Dict[str, Dict[str, Any]] = {}
+    for fmt in root.findall(".//resources/format"):
+        fid = fmt.attrib.get("id", "")
+        fd = parse_fcpxml_time(fmt.attrib.get("frameDuration"))
+        fps = float(1 / fd) if fd > 0 else 25.0
+        formats[fid] = {
+            "width": int(fmt.attrib.get("width", 3840)),
+            "height": int(fmt.attrib.get("height", 2160)),
+            "fps": round(fps, 3),
+        }
+
+    project = root.find(".//project")
+    project_name = project.attrib.get("name", path.stem) if project is not None else path.stem
+    sequence = project.find("sequence") if project is not None else root.find(".//sequence")
+    if sequence is None:
+        raise ValueError("FCPXML 中未找到 <sequence> 时间线节点")
+
+    seq_fmt = formats.get(sequence.attrib.get("format", ""), {"width": 3840, "height": 2160, "fps": 25.0})
+    main_spine = sequence.find("spine")
+    if main_spine is None:
+        raise ValueError("FCPXML 中未找到主轨道 <spine>")
+
+    subtitles: List[Dict[str, Any]] = []
+    shots: List[Dict[str, Any]] = []
+    ai_badges: List[Dict[str, float]] = []
+    ending_start: Optional[float] = None
+    ending_timing: Optional[Dict[str, float]] = None
+    watermark_timing: Optional[Dict[str, float]] = None
+
+    # 1. Extract primary storyline shots (for per-shot vertical reframing)
+    shot_idx = 0
+    for child in main_spine:
+        if child.tag in ("asset-clip", "clip", "gap", "video", "mc-clip", "ref-clip", "sync-clip"):
+            name = child.attrib.get("name", "")
+            if "片尾" in name:
+                continue
+            off = parse_fcpxml_time(child.attrib.get("offset"))
+            dur = parse_fcpxml_time(child.attrib.get("duration"))
+            if dur <= 0:
+                continue
+            shot_idx += 1
+            shots.append({
+                "id": f"shot_{shot_idx:02d}",
+                "index": shot_idx,
+                "name": name or f"镜头 {shot_idx}",
+                "start": round(float(off), 3),
+                "end": round(float(off + dur), 3),
+                "duration": round(float(dur), 3),
+                "mode": "crop",        # "crop" | "fit_blur" | "lr_to_tb" | "custom_scale"
+                "offset_x": 0.0,       # -1.0 (far left) .. 0.0 (center) .. +1.0 (far right)
+                "scale": 1.0,
+            })
+
+    # Helper: extract opacity keyframe fade-in / fade-out durations on a <title> element
+    def extract_opacity_fades(title_elem: ET.Element) -> Tuple[float, float]:
+        fi, fo = 0.0, 0.0
+        # Inspect <adjust-blend> opacity keyframes or <param name="opacity|不透明度"> keyframes
+        candidate_params: List[ET.Element] = []
+        for ab in title_elem.findall("adjust-blend"):
+            for p in ab.findall(".//param"):
+                candidate_params.append(p)
+        for p in title_elem.findall("param"):
+            pn = (p.attrib.get("name") or "").lower()
+            if "opacity" in pn or "不透明" in pn:
+                candidate_params.append(p)
+        for p in candidate_params:
+            kfs = p.findall(".//keyframe")
+            if len(kfs) < 2:
+                continue
+            pts = []
+            for k in kfs:
+                try:
+                    kt = float(parse_fcpxml_time(k.attrib.get("time")))
+                    kv = float(k.attrib.get("value", "1").split()[0])
+                    # Normalize 0..100 opacity percentage to 0..1 if needed
+                    if kv > 1.5:
+                        kv /= 100.0
+                    pts.append((kt, kv))
+                except Exception:
+                    continue
+            pts.sort(key=lambda x: x[0])
+            if len(pts) >= 2:
+                if pts[0][1] <= 0.05 and pts[1][1] >= 0.5 and pts[1][0] > pts[0][0]:
+                    fi = max(fi, round(pts[1][0] - pts[0][0], 3))
+                if pts[-1][1] <= 0.05 and pts[-2][1] >= 0.5 and pts[-1][0] > pts[-2][0]:
+                    fo = max(fo, round(pts[-1][0] - pts[-2][0], 3))
+        return fi, fo
+
+    # 2. Recursive walk to extract subtitles, ending start, and AI badge segments with exact timestamps
+    container_tags = ("asset-clip", "clip", "gap", "video", "title", "spine", "mc-clip", "ref-clip", "sync-clip")
+
+    def walk(
+        elem: ET.Element,
+        parent_tl: Fraction,
+        parent_start: Fraction,
+        is_root_spine: bool = False,
+        sib_fade_in: float = 0.0,
+        sib_fade_out: float = 0.0,
+    ):
+        nonlocal ending_start, ending_timing, watermark_timing
+        tag = elem.tag
+        name = elem.attrib.get("name", "")
+        is_ai_badge = "AI标识" in name or "AI-标识" in name or "ai标识" in name.lower()
+        enabled = elem.attrib.get("enabled", "1")
+        if enabled == "0" and not is_ai_badge:
+            return
+
+        off = parse_fcpxml_time(elem.attrib.get("offset"))
+        st = parse_fcpxml_time(elem.attrib.get("start"))
+        dur = parse_fcpxml_time(elem.attrib.get("duration"))
+
+        if is_root_spine:
+            tl = Fraction(0)
+            cur_st = Fraction(0)
+        elif elem in list(main_spine):
+            tl = off
+            cur_st = st
+        else:
+            tl = parent_tl + (off - parent_start)
+            cur_st = st
+
+        if tag == "title":
+            # Only accept titles with real non-empty text (filters out Zoom In Smooth/Linear etc.)
+            raw_texts = []
+            for tnode in elem.findall(".//text"):
+                txt = "".join(tnode.itertext()).strip()
+                if txt:
+                    raw_texts.append(txt)
+            if raw_texts:
+                full_text = "\n".join(raw_texts).strip()
+                # Extract position & alignment params
+                fcp_x, fcp_y = -760.0, -415.0
+                align = "left"
+                for p in elem.findall("param"):
+                    pname = p.attrib.get("name", "")
+                    pval = p.attrib.get("value", "")
+                    if pname in ("位置", "Position") and pval:
+                        parts = pval.split()
+                        if len(parts) >= 2:
+                            try:
+                                fcp_x = float(parts[0])
+                                fcp_y = float(parts[1])
+                            except ValueError:
+                                pass
+                    elif pname in ("对齐", "Alignment") and pval:
+                        if "1" in pval or "中" in pval or "Center" in pval:
+                            align = "center"
+                        elif "2" in pval or "右" in pval or "Right" in pval:
+                            align = "right"
+                        else:
+                            align = "left"
+
+                # Font metadata from text-style-def
+                font_family = "Source Han Sans CN"
+                font_size = 45.0
+                ts_elem = elem.find(".//text-style-def/text-style")
+                if ts_elem is not None:
+                    font_family = ts_elem.attrib.get("font", font_family)
+                    try:
+                        font_size = float(ts_elem.attrib.get("fontSize", font_size))
+                    except ValueError:
+                        pass
+
+                # Determine whether this subtitle sits in a custom non-bottom region (e.g. side avoidance)
+                is_custom_pos = fcp_y > -280.0
+
+                # Combine sibling <transition> fade durations + opacity keyframe fade durations
+                kf_fi, kf_fo = extract_opacity_fades(elem)
+                dur_sec = float(dur)
+                fade_in = max(sib_fade_in, kf_fi)
+                fade_out = max(sib_fade_out, kf_fo)
+                # Ensure fade_in + fade_out never exceeds subtitle duration
+                if fade_in + fade_out > dur_sec and dur_sec > 0:
+                    scale_f = (dur_sec * 0.95) / (fade_in + fade_out)
+                    fade_in *= scale_f
+                    fade_out *= scale_f
+
+                subtitles.append({
+                    "start": round(float(tl), 3),
+                    "end": round(float(tl + dur), 3),
+                    "duration": round(dur_sec, 3),
+                    "fade_in": round(fade_in, 3),
+                    "fade_out": round(fade_out, 3),
+                    "source_text": full_text,
+                    "fcp_x": round(fcp_x, 2),
+                    "fcp_y": round(fcp_y, 2),
+                    "align": align,
+                    "is_custom_pos": is_custom_pos,
+                    "font_family": font_family,
+                    "font_size": font_size,
+                })
+        elif ("片尾" in name or "ending" in name.lower() or "outro" in name.lower()) and dur > 0:
+            t_val = round(float(tl), 3)
+            dur_sec = round(float(dur), 3)
+            kf_fi, kf_fo = extract_opacity_fades(elem)
+            e_fi = round(max(sib_fade_in, kf_fi), 3)
+            e_fo = round(max(sib_fade_out, kf_fo), 3)
+            if ending_start is None or t_val < ending_start:
+                ending_start = t_val
+                ending_timing = {
+                    "start": t_val,
+                    "end": round(t_val + dur_sec, 3),
+                    "duration": dur_sec,
+                    "fade_in": e_fi,
+                    "fade_out": e_fo,
+                }
+        elif ("角标" in name or "watermark" in name.lower()) and dur > 0:
+            t_val = round(float(tl), 3)
+            dur_sec = round(float(dur), 3)
+            kf_fi, kf_fo = extract_opacity_fades(elem)
+            w_fi = round(max(sib_fade_in, kf_fi), 3)
+            w_fo = round(max(sib_fade_out, kf_fo), 3)
+            if watermark_timing is None:
+                watermark_timing = {
+                    "start": t_val,
+                    "end": round(t_val + dur_sec, 3),
+                    "duration": dur_sec,
+                    "fade_in": w_fi,
+                    "fade_out": w_fo,
+                }
+        elif ("AI标识" in name or "AI-标识" in name or "ai标识" in name.lower()) and dur > 0:
+            ai_badges.append({
+                "start": round(float(tl), 3),
+                "end": round(float(tl + dur), 3),
+                "name": name,
+            })
+
+        children = list(elem)
+        for c_idx, child in enumerate(children):
+            if child.tag in container_tags:
+                c_fi, c_fo = 0.0, 0.0
+                # Inside any <spine>, adjacent <transition> elements immediately before/after a clip/title/video
+                # represent FCP Cross Dissolve fade-in / fade-out (applies to subtitles, watermarks, and endings!).
+                if tag == "spine" and child.tag in ("title", "video", "asset-clip", "clip"):
+                    if c_idx > 0 and children[c_idx - 1].tag == "transition":
+                        c_fi = round(float(parse_fcpxml_time(children[c_idx - 1].attrib.get("duration"))), 3)
+                    if c_idx + 1 < len(children) and children[c_idx + 1].tag == "transition":
+                        c_fo = round(float(parse_fcpxml_time(children[c_idx + 1].attrib.get("duration"))), 3)
+                walk(child, tl, cur_st, is_root_spine=False, sib_fade_in=c_fi, sib_fade_out=c_fo)
+
+    walk(main_spine, Fraction(0), Fraction(0), is_root_spine=True)
+
+    # Sort subtitles chronologically and assign 1-based index
+    subtitles.sort(key=lambda x: (x["start"], x["end"]))
+    for i, sub in enumerate(subtitles, 1):
+        sub["index"] = i
+
+    # Merge adjacent/overlapping AI badge windows
+    ai_badges.sort(key=lambda x: x["start"])
+
+    return {
+        "source_type": "fcpxml",
+        "project_name": project_name,
+        "fps": seq_fmt["fps"],
+        "width": seq_fmt["width"],
+        "height": seq_fmt["height"],
+        "subtitles": subtitles,
+        "shots": shots,
+        "ending_start": ending_start,
+        "ending_timing": ending_timing,
+        "watermark_timing": watermark_timing,
+        "ai_badges": ai_badges,
+    }

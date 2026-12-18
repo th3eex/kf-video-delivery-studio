@@ -1,0 +1,1084 @@
+"""Local HTTP JSON API server powering the native macOS desktop app (and future cross-platform shells).
+
+Binds strictly to 127.0.0.1 on an ephemeral or configured port.
+Serves:
+- Static UI assets from `ui/`
+- Project auto-discovery (drag-and-drop single files or a whole project folder)
+- FCPXML + CSV/XLSX parsing, alignment, and 3-color risk radar analysis
+- Real-time WYSIWYG single-frame preview JPEG generation
+- Shot thumbnail extraction for per-shot vertical reframing
+- Concurrent 12-version batch delivery job execution with live polling status
+- Settings, brand asset library, and delivery history persistence
+"""
+
+import argparse
+import csv
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
+
+from .config import (
+    PROJECT_ROOT,
+    THUMBS_DIR,
+    WORKSPACE_ROOT,
+    append_history,
+    clear_session_cache,
+    default_fonts,
+    default_presets,
+    discover_default_brand_assets,
+    load_history,
+    load_project_draft,
+    load_session_cache,
+    load_settings,
+    save_project_draft,
+    save_session_cache,
+    save_settings,
+)
+from .fcpxml_parser import parse_timeline_file
+from .layout_engine import TextMeasurer, analyze_project_risks
+from .logger import LOGGER, LOGS_DIR, collect_diagnostics, load_version_info
+from .renderer import (
+    extract_shot_thumbnails,
+    probe_media,
+    render_preset_video,
+    render_preview_frame,
+    write_qa_report_csv,
+)
+from .subtitle_table import TARGET_LANGS, _mark_concurrent_groups, align_timeline_and_table, parse_subtitle_table
+from .xmp_tagger import SYNTHETIC_TAG, has_synthetic_tag
+
+UI_DIR = PROJECT_ROOT / "ui"
+CACHE_DIR = Path(tempfile.gettempdir()) / "kf_delivery_studio_cache"
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class AppState:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.settings = load_settings()
+        self.measurer = TextMeasurer()
+        self.current_project: Optional[Dict[str, Any]] = None
+        self.ui_state: Dict[str, Any] = {}
+        self.jobs: Dict[str, Dict[str, Any]] = {}
+        self.undo_stack: List[Dict[str, Any]] = []
+        self.redo_stack: List[Dict[str, Any]] = []
+        self.restored_from_cache: bool = False
+        self.last_saved_at: str = ""
+        vinfo = load_version_info()
+        LOGGER.info("Startup", f"{vinfo['app_name']} v{vinfo['version']} (build {vinfo['build']}) 正在初始化")
+        self._restore_last_session()
+
+    def _snapshot_project(self, label: str = "操作") -> Optional[Dict[str, Any]]:
+        if not self.current_project:
+            return None
+        return {
+            "label": label,
+            "base_name": self.current_project.get("base_name", ""),
+            "ending_start": (self.current_project.get("timeline") or {}).get("ending_start"),
+            "subtitles": json.loads(json.dumps(self.current_project.get("subtitles", []))),
+            "shots": json.loads(json.dumps(self.current_project.get("shots", []))),
+        }
+
+    def push_undo(self, label: str = "操作") -> None:
+        snap = self._snapshot_project(label)
+        if not snap:
+            return
+        self.undo_stack.append(snap)
+        if len(self.undo_stack) > 40:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
+
+    def apply_snapshot(self, snap: Dict[str, Any]) -> None:
+        if not self.current_project:
+            return
+        self.current_project["base_name"] = snap["base_name"]
+        if "timeline" in self.current_project:
+            self.current_project["timeline"]["ending_start"] = snap["ending_start"]
+        self.current_project["subtitles"] = snap["subtitles"]
+        self.current_project["shots"] = snap["shots"]
+        _mark_concurrent_groups(self.current_project["subtitles"])
+        self.current_project["risk"] = analyze_project_risks(
+            self.current_project["subtitles"], self.settings["fonts"], self.measurer
+        )
+
+    def undo_meta(self) -> Dict[str, Any]:
+        return {
+            "can_undo": len(self.undo_stack) > 0,
+            "can_redo": len(self.redo_stack) > 0,
+            "undo_label": self.undo_stack[-1]["label"] if self.undo_stack else "",
+            "redo_label": self.redo_stack[-1]["label"] if self.redo_stack else "",
+        }
+
+    def _restore_last_session(self) -> None:
+        """Instant (<20ms) session restore without blocking startup on FFmpeg or font subprocesses."""
+        cached = load_session_cache()
+        if not cached:
+            return
+        self.ui_state = cached.get("ui_state") or {}
+        proj = cached.get("project")
+        if not proj:
+            return
+        vpath = (proj.get("video") or {}).get("path", "")
+        tpath = (proj.get("timeline") or {}).get("path", "")
+        bpath = (proj.get("table") or {}).get("path", "")
+        if vpath and tpath and bpath and os.path.exists(vpath) and os.path.exists(tpath) and os.path.exists(bpath):
+            dkey = proj.get("draft_key") or compute_draft_key(vpath, tpath, bpath)
+            proj["draft_key"] = dkey
+            thumb_dir = str(THUMBS_DIR / dkey)
+            missing_thumbs = False
+            for sh in proj.get("shots", []):
+                tp = os.path.join(thumb_dir, f"{sh['id']}.jpg")
+                if os.path.exists(tp):
+                    sh["thumb_url"] = f"/api/file?path={tp}"
+                else:
+                    missing_thumbs = True
+            # Reuse cached risk immediately; only compute if missing
+            if not proj.get("risk"):
+                proj["risk"] = analyze_project_risks(proj.get("subtitles", []), self.settings["fonts"], self.measurer)
+            self.current_project = proj
+            self.restored_from_cache = True
+            self.last_saved_at = cached.get("saved_at", "")
+            # Backfill any missing thumbnails asynchronously so app opens instantly!
+            if missing_thumbs:
+                def _bg_thumbs():
+                    thumbs = extract_shot_thumbnails(vpath, proj.get("shots", []), thumb_dir)
+                    with self.lock:
+                        if self.current_project and self.current_project.get("draft_key") == dkey:
+                            for sh in self.current_project.get("shots", []):
+                                if sh["id"] in thumbs:
+                                    sh["thumb_url"] = f"/api/file?path={thumbs[sh['id']]}"
+                threading.Thread(target=_bg_thumbs, daemon=True).start()
+
+    def persist_session(self) -> str:
+        with self.lock:
+            now_str = datetime.now().strftime("%H:%M:%S")
+            self.last_saved_at = now_str
+            payload = {
+                "saved_at": now_str,
+                "ui_state": self.ui_state,
+                "project": self.current_project,
+            }
+            save_session_cache(payload)
+            if self.current_project and self.current_project.get("draft_key"):
+                save_project_draft(
+                    self.current_project["draft_key"],
+                    {
+                        "saved_at": now_str,
+                        "base_name": self.current_project.get("base_name"),
+                        "ending_start": (self.current_project.get("timeline") or {}).get("ending_start"),
+                        "subtitles": [
+                            {
+                                "id": s["id"],
+                                "enabled": s.get("enabled", True),
+                                "start": s["start"],
+                                "end": s["end"],
+                                "duration": s["duration"],
+                                "fade_in": s.get("fade_in", 0.0),
+                                "fade_out": s.get("fade_out", 0.0),
+                                "overrides": s.get("overrides", {}),
+                            }
+                            for s in self.current_project.get("subtitles", [])
+                        ],
+                        "shots": [
+                            {
+                                "id": sh["id"],
+                                "mode": sh.get("mode", "crop"),
+                                "offset_x": sh.get("offset_x", 0.0),
+                                "scale": sh.get("scale", 1.0),
+                            }
+                            for sh in self.current_project.get("shots", [])
+                        ],
+                    },
+                )
+            return now_str
+
+
+STATE = AppState()
+
+
+def compute_draft_key(video_path: str, timeline_path: str, table_path: str) -> str:
+    raw = f"{os.path.abspath(video_path)}|{os.path.abspath(timeline_path)}|{os.path.abspath(table_path)}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def auto_detect_inputs(paths: List[str]) -> Dict[str, str]:
+    """Classify dropped files or scan a dropped folder to find (video, fcpxml, subtitle_table)."""
+    found = {"video": "", "timeline": "", "table": ""}
+    video_cands: List[Tuple[int, str]] = []
+
+    def inspect_path(p: Path, depth: int = 0) -> None:
+        if p.name.startswith("."):
+            return
+        low = p.name.lower()
+        if p.is_dir():
+            if low.endswith(".fcpxmld"):
+                if not found["timeline"]:
+                    found["timeline"] = str(p)
+                return
+            if depth >= 3:
+                return
+            for child in sorted(p.iterdir()):
+                inspect_path(child, depth + 1)
+            return
+
+        ext = p.suffix.lower()
+        if ext in (".fcpxml", ".srt"):
+            if not found["timeline"] or ext == ".fcpxml":
+                found["timeline"] = str(p)
+        elif ext in (".xlsx", ".xlsm", ".csv"):
+            if "qa_report" not in low:
+                found["table"] = str(p)
+        elif ext in (".mp4", ".mov", ".m4v", ".mkv"):
+            # Skip brand ending videos and already-delivered labeled outputs
+            if "片尾" in p.name or "角标" in p.name:
+                return
+            score = 0
+            if "无字幕" in p.name or "clean" in low or "master" in low:
+                score += 100
+            if "(cn)" not in low and "(us)" not in low and "(de)" not in low and "b2b" not in low and "tiktok" not in low:
+                score += 20
+            score += int(p.stat().st_size / (1024 * 1024))
+            video_cands.append((score, str(p)))
+
+    for raw in paths:
+        if raw and os.path.exists(raw):
+            inspect_path(Path(raw), 0)
+
+    if video_cands:
+        video_cands.sort(key=lambda x: x[0], reverse=True)
+        found["video"] = video_cands[0][1]
+
+    return found
+
+
+def derive_base_name(video_path: str, sku: str = "", xml_project_name: str = "") -> str:
+    stem = Path(video_path).stem if video_path else xml_project_name
+    # Strip trailing '(无字幕)', '(CN)', etc. to match benchmark `{base}(US).mp4`
+    cleaned = re.sub(r"[（(]\s*(无字幕|CN|US|DE|JP|ES|IT|FR|Master|Clean)\s*[)）]\s*$", "", stem, flags=re.I).strip()
+    if cleaned:
+        return cleaned
+    return sku or stem or "KF_Video"
+
+
+def load_project_bundle(video_path: str, timeline_path: str, table_path: str, force_fresh: bool = False) -> Dict[str, Any]:
+    if not video_path or not os.path.exists(video_path):
+        raise ValueError("请提供有效的 4K 无字幕母版视频")
+    if not timeline_path or not os.path.exists(timeline_path):
+        raise ValueError("请提供有效的 FCPXML / .fcpxmld（或 SRT）时间轴文件")
+    if not table_path or not os.path.exists(table_path):
+        raise ValueError("请提供有效的字幕需求表（.csv / .xlsx）")
+
+    video_info = probe_media(video_path)
+    tl_info = parse_timeline_file(timeline_path)
+    tbl_info = parse_subtitle_table(table_path)
+
+    aligned_subs, align_warnings = align_timeline_and_table(tl_info["subtitles"], tbl_info["entries"])
+
+    # Clip shots cleanly to master video duration
+    src_dur = video_info["duration"]
+    shots = []
+    for sh in tl_info.get("shots", []):
+        if sh["start"] >= src_dur - 0.05:
+            continue
+        sh_copy = dict(sh)
+        sh_copy["end"] = round(min(src_dur, sh["end"]), 3)
+        sh_copy["duration"] = round(max(0.05, sh_copy["end"] - sh_copy["start"]), 3)
+        shots.append(sh_copy)
+    if not shots:
+        shots = [{
+            "id": "shot_01",
+            "index": 1,
+            "name": "全片",
+            "start": 0.0,
+            "end": src_dur,
+            "duration": src_dur,
+            "mode": "crop",
+            "offset_x": 0.0,
+            "scale": 1.0,
+        }]
+
+    # Extract shot thumbnails into persistent THUMBS_DIR (reused instantaneously across restarts!)
+    proj_id = uuid.uuid4().hex[:10]
+    draft_key = compute_draft_key(video_path, timeline_path, table_path)
+    thumb_dir = str(THUMBS_DIR / draft_key)
+    thumbs = extract_shot_thumbnails(video_path, shots, thumb_dir)
+    for sh in shots:
+        sh["thumb_url"] = f"/api/file?path={thumbs[sh['id']]}" if sh["id"] in thumbs else ""
+
+    existing_draft = None if force_fresh else load_project_draft(draft_key)
+    draft_restored = False
+
+    if existing_draft:
+        # Restore per-project saved subtitle overrides, timing edits, enabled flags & per-shot reframe modes
+        saved_subs = {s["id"]: s for s in existing_draft.get("subtitles", [])}
+        for sub in aligned_subs:
+            sv = saved_subs.get(sub["id"])
+            if sv:
+                sub["enabled"] = sv.get("enabled", True)
+                sub["start"] = sv.get("start", sub["start"])
+                sub["end"] = sv.get("end", sub["end"])
+                sub["duration"] = sv.get("duration", sub["duration"])
+                if "fade_in" in sv:
+                    sub["fade_in"] = sv["fade_in"]
+                if "fade_out" in sv:
+                    sub["fade_out"] = sv["fade_out"]
+                sub["overrides"] = sv.get("overrides", {})
+        saved_shots = {sh["id"]: sh for sh in existing_draft.get("shots", [])}
+        for sh in shots:
+            sv = saved_shots.get(sh["id"])
+            if sv:
+                sh["mode"] = sv.get("mode", sh["mode"])
+                sh["offset_x"] = sv.get("offset_x", sh["offset_x"])
+                sh["scale"] = sv.get("scale", sh["scale"])
+        if existing_draft.get("ending_start") is not None:
+            tl_info["ending_start"] = existing_draft["ending_start"]
+        _mark_concurrent_groups(aligned_subs)
+        draft_restored = True
+
+    risk = analyze_project_risks(aligned_subs, STATE.settings["fonts"], STATE.measurer)
+    base_name = (existing_draft.get("base_name") if existing_draft and existing_draft.get("base_name") else None) or derive_base_name(video_path, tbl_info.get("sku", ""), tl_info.get("project_name", ""))
+    source_has_ai_tag = has_synthetic_tag(video_path)
+    has_ai_content = bool(tl_info["ai_badges"]) or source_has_ai_tag
+
+    project = {
+        "project_id": proj_id,
+        "draft_key": draft_key,
+        "draft_restored": draft_restored,
+        "base_name": base_name,
+        "sku": tbl_info.get("sku", ""),
+        "product_summary": tbl_info.get("product_summary", ""),
+        "has_ai_content": has_ai_content,
+        "source_has_ai_tag": source_has_ai_tag,
+        "ai_tag_name": SYNTHETIC_TAG,
+        "video": video_info,
+        "timeline": {
+            "path": timeline_path,
+            "source_type": tl_info["source_type"],
+            "project_name": tl_info["project_name"],
+            "fps": tl_info["fps"],
+            "ending_start": tl_info["ending_start"],
+            "ending_timing": tl_info.get("ending_timing"),
+            "watermark_timing": tl_info.get("watermark_timing"),
+            "ai_badges": tl_info["ai_badges"],
+        },
+        "table": {
+            "path": table_path,
+            "header_row": tbl_info["header_row"],
+            "detected_langs": tbl_info["detected_langs"],
+            "entry_count": len(tbl_info["entries"]),
+        },
+        "subtitles": aligned_subs,
+        "shots": shots,
+        "align_warnings": align_warnings,
+        "risk": risk,
+    }
+    with STATE.lock:
+        STATE.current_project = project
+        STATE.undo_stack.clear()
+        STATE.redo_stack.clear()
+        STATE.persist_session()
+    LOGGER.info(
+        "Project",
+        f"加载项目「{base_name}」完成 | {video_info['width']}x{video_info['height']} {video_info['fps']}fps {video_info['duration']}s | "
+        f"字幕 {len(aligned_subs)} 条 | 镜头 {len(shots)} 个 | AI标识={has_ai_content} | fresh={force_fresh}",
+    )
+    for w in align_warnings:
+        LOGGER.warn("Align", w)
+    return project
+
+
+def start_batch_job(preset_ids: List[str], output_dir: Optional[str] = None, base_name: Optional[str] = None) -> Dict[str, Any]:
+    with STATE.lock:
+        proj = STATE.current_project
+        if not proj:
+            raise ValueError("尚未加载项目素材，请先拖入母版、FCPXML 与字幕表")
+        settings = json.loads(json.dumps(STATE.settings))
+
+    selected = [p for p in settings["presets"] if p["id"] in preset_ids]
+    if not selected:
+        raise ValueError("请至少勾选 1 个交付版本")
+
+    final_base = (base_name or proj["base_name"]).strip() or "KF_Video"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    root_out = output_dir or settings.get("output_root") or str(WORKSPACE_ROOT / "交付输出")
+    job_out_dir = os.path.join(root_out, f"{final_base}_{stamp}")
+    os.makedirs(job_out_dir, exist_ok=True)
+
+    job_id = uuid.uuid4().hex[:10]
+    tasks = {}
+    for p in selected:
+        tasks[p["id"]] = {
+            "preset_id": p["id"],
+            "code": p["code"],
+            "name": p["name"],
+            "resolution": f"{p['width']}x{p['height']}",
+            "max_size_mb": p.get("max_size_mb"),
+            "status": "pending",
+            "progress": 0.0,
+            "stage": "等待排队",
+            "size_mb": None,
+            "duration": None,
+            "ai_metadata": None,
+            "qa_passed": None,
+            "qa_issues": [],
+            "output_path": "",
+            "error": "",
+        }
+
+    job = {
+        "job_id": job_id,
+        "project_id": proj["project_id"],
+        "base_name": final_base,
+        "output_dir": job_out_dir,
+        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "finished_at": None,
+        "status": "running",
+        "total": len(selected),
+        "completed": 0,
+        "failed": 0,
+        "ai_tag_required": bool(proj.get("has_ai_content", False)),
+        "ai_tag_verified_count": 0,
+        "ai_tag_failed_count": 0,
+        "report_path": "",
+        "tasks": tasks,
+        "task_order": [p["id"] for p in selected],
+    }
+
+    with STATE.lock:
+        STATE.jobs[job_id] = job
+
+    # Snapshot immutable inputs for background worker pool
+    snap_proj = json.loads(json.dumps(proj))
+
+    def run_pool():
+        max_workers = max(1, min(4, int(settings.get("concurrency", 2))))
+        LOGGER.info("Render", f"开始批量任务 [{job_id}] 共 {len(selected)} 个版本（并发={max_workers}），输出目录: {job_out_dir}")
+        results_list = []
+
+        def worker(preset_obj: Dict[str, Any]):
+            pid = preset_obj["id"]
+            with STATE.lock:
+                job["tasks"][pid]["status"] = "running"
+                job["tasks"][pid]["stage"] = "准备渲染"
+            t_start = time.time()
+            LOGGER.info("Render", f"[{preset_obj['code']}] 开始渲染 {preset_obj['width']}x{preset_obj['height']} ({preset_obj['lang']})")
+
+            def on_prog(pct: float, stage: str):
+                with STATE.lock:
+                    job["tasks"][pid]["progress"] = round(pct, 1)
+                    job["tasks"][pid]["stage"] = stage
+
+            try:
+                res = render_preset_video(
+                    video_path=snap_proj["video"]["path"],
+                    video_info=snap_proj["video"],
+                    preset=preset_obj,
+                    base_name=final_base,
+                    output_dir=job_out_dir,
+                    subtitles=snap_proj["subtitles"],
+                    shots=snap_proj["shots"],
+                    ending_start=snap_proj["timeline"]["ending_start"],
+                    ai_badges=snap_proj["timeline"]["ai_badges"],
+                    settings=settings,
+                    progress_cb=on_prog,
+                    tag_synthetic_performer=bool(snap_proj.get("has_ai_content", False)),
+                    watermark_timing=snap_proj["timeline"].get("watermark_timing"),
+                    ending_timing=snap_proj["timeline"].get("ending_timing"),
+                )
+                elapsed = time.time() - t_start
+                aim = res.get("ai_metadata") or {}
+                ai_note = f" | AI标签={'成功' if aim.get('verified') else '失败'}" if aim.get("required") else ""
+                LOGGER.info(
+                    "Render",
+                    f"[{preset_obj['code']}] 完成 ({elapsed:.1f}s) -> {res['filename']} | {res['size_mb']}MB | QA={'PASS' if res['qa_passed'] else 'WARN'}{ai_note}",
+                )
+                with STATE.lock:
+                    job["tasks"][pid].update({
+                        "status": "done",
+                        "progress": 100.0,
+                        "stage": ("QA 通过" if res["qa_passed"] else "完成（注意警告）"),
+                        "size_mb": res["size_mb"],
+                        "duration": res["duration"],
+                        "ai_metadata": aim,
+                        "qa_passed": res["qa_passed"],
+                        "qa_issues": res["qa_issues"],
+                        "output_path": res["output_path"],
+                    })
+                    job["completed"] += 1
+                    if aim.get("required"):
+                        if aim.get("verified"):
+                            job["ai_tag_verified_count"] += 1
+                        else:
+                            job["ai_tag_failed_count"] += 1
+                return res
+            except Exception as e:
+                LOGGER.error("Render", f"[{preset_obj['code']}] 渲染失败: {e}")
+                with STATE.lock:
+                    job["tasks"][pid].update({
+                        "status": "failed",
+                        "stage": "渲染失败",
+                        "error": str(e),
+                    })
+                    job["failed"] += 1
+                return {
+                    "preset_id": pid,
+                    "name": preset_obj["name"],
+                    "filename": preset_obj["filename_pattern"].replace("{base}", final_base),
+                    "status": "failed",
+                    "qa_passed": False,
+                    "error": str(e),
+                }
+
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futs = [pool.submit(worker, p) for p in selected]
+            for fut in futs:
+                results_list.append(fut.result())
+
+        report_path = write_qa_report_csv(job_out_dir, results_list)
+        with STATE.lock:
+            job["report_path"] = report_path
+            job["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            job["status"] = "done" if job["failed"] == 0 else "done_with_errors"
+            append_history({
+                "job_id": job_id,
+                "base_name": final_base,
+                "created_at": job["created_at"],
+                "finished_at": job["finished_at"],
+                "output_dir": job_out_dir,
+                "report_path": report_path,
+                "total": job["total"],
+                "completed": job["completed"],
+                "failed": job["failed"],
+                "status": job["status"],
+                "tasks": [job["tasks"][pid] for pid in job["task_order"]],
+            })
+
+    threading.Thread(target=run_pool, daemon=True).start()
+    return job
+
+
+class StudioHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    def _send_json(self, obj: Any, status: int = 200) -> None:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json(self) -> Dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        return json.loads(self.rfile.read(length).decode("utf-8"))
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        p = parsed.path
+        qs = parse_qs(parsed.query)
+
+        try:
+            if p == "/api/health":
+                self._send_json({"ok": True, "workspace": str(WORKSPACE_ROOT)})
+                return
+
+            if p == "/api/bootstrap":
+                # Also detect if sample test folder exists for 1-click demo load
+                sample_dir = WORKSPACE_ROOT / "测试"
+                sample_paths = auto_detect_inputs([str(sample_dir)]) if sample_dir.exists() else {}
+                with STATE.lock:
+                    self._send_json({
+                        "version_info": load_version_info(),
+                        "settings": STATE.settings,
+                        "project": STATE.current_project,
+                        "ui_state": STATE.ui_state,
+                        "undo": STATE.undo_meta(),
+                        "restored_from_cache": STATE.restored_from_cache,
+                        "last_saved_at": STATE.last_saved_at,
+                        "history": load_history(),
+                        "sample_detected": sample_paths,
+                    })
+                return
+
+            if p == "/api/logs":
+                level = qs.get("level", ["ALL"])[0]
+                kw = qs.get("q", [""])[0]
+                limit = int(qs.get("limit", ["400"])[0])
+                self._send_json({
+                    "logs": LOGGER.query(level=level, keyword=kw, limit=limit),
+                    "log_file": LOGGER.current_log_path(),
+                    "logs_dir": str(LOGS_DIR),
+                })
+                return
+
+            if p == "/api/diagnostics":
+                self._send_json(collect_diagnostics())
+                return
+
+            if p == "/api/project":
+                with STATE.lock:
+                    self._send_json({"project": STATE.current_project})
+                return
+
+            if p == "/api/jobs":
+                jid = qs.get("job_id", [""])[0]
+                with STATE.lock:
+                    if jid and jid in STATE.jobs:
+                        self._send_json({"job": STATE.jobs[jid]})
+                    else:
+                        self._send_json({"jobs": list(STATE.jobs.values())})
+                return
+
+            if p == "/api/history":
+                self._send_json({"history": load_history()})
+                return
+
+            if p == "/api/file":
+                fpath = qs.get("path", [""])[0]
+                if not fpath or not os.path.isfile(fpath):
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                ctype, _ = mimetypes.guess_type(fpath)
+                data = Path(fpath).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype or "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            # Serve static UI files
+            rel = "index.html" if p in ("/", "") else p.lstrip("/")
+            file_path = (UI_DIR / rel).resolve()
+            if not str(file_path).startswith(str(UI_DIR.resolve())) or not file_path.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            ctype, _ = mimetypes.guess_type(str(file_path))
+            data = file_path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype or "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception as e:
+            self._send_json({"error": str(e)}, status=500)
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        p = parsed.path
+
+        try:
+            body = self._read_json()
+
+            if p == "/api/detect-inputs":
+                paths = body.get("paths", [])
+                detected = auto_detect_inputs(paths)
+                self._send_json({"detected": detected})
+                return
+
+            if p == "/api/project/load":
+                proj = load_project_bundle(
+                    body.get("video", ""),
+                    body.get("timeline", ""),
+                    body.get("table", ""),
+                    force_fresh=bool(body.get("force_fresh", False)),
+                )
+                self._send_json({"project": proj, "undo": STATE.undo_meta()})
+                return
+
+            if p == "/api/project/update-subtitle":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    sub_id = body.get("sub_id")
+                    lang = body.get("lang")
+                    ratio = body.get("ratio") or "16:9"
+                    sync_all = bool(body.get("sync_layout_all_langs", False))
+                    apply_font_all = bool(body.get("apply_font_scale_to_lang", False))
+                    font_scale = body.get("font_scale")
+                    target_langs = TARGET_LANGS if sync_all else [lang]
+
+                    def ensure_ratio_layout(sub_obj: Dict[str, Any], lg_key: str) -> Dict[str, Any]:
+                        ov = sub_obj.setdefault("overrides", {}).setdefault(lg_key, {})
+                        if "layouts" not in ov or not isinstance(ov.get("layouts"), dict):
+                            # Migrate any legacy flat layout keys strictly into 16:9 bucket
+                            leg = {}
+                            for lk in ("snap_preset", "offset_x_pct", "offset_y_pct", "font_scale", "align"):
+                                if lk in ov:
+                                    leg[lk] = ov.pop(lk)
+                            ov["layouts"] = {"16:9": leg} if leg else {}
+                        return ov["layouts"].setdefault(ratio, {})
+
+                    # Build concise human-readable label for Undo button tooltip
+                    if body.get("reset"):
+                        undo_lbl = f"重置 {ratio} 排版 ({lang})"
+                    elif "text" in body:
+                        undo_lbl = f"编辑字幕文案 ({lang})"
+                    elif "snap_preset" in body:
+                        undo_lbl = f"{ratio} 贴齐安全框"
+                    elif "enabled" in body:
+                        undo_lbl = "切换字幕启用状态"
+                    elif "start" in body or "end" in body:
+                        undo_lbl = "调整字幕入出点"
+                    elif "fade_in" in body or "fade_out" in body:
+                        undo_lbl = "调整字幕淡入淡出"
+                    elif apply_font_all:
+                        undo_lbl = f"{ratio} 批量调整字号"
+                    else:
+                        undo_lbl = f"微调 {ratio} 字幕排版"
+                    STATE.push_undo(undo_lbl)
+
+                    for sub in proj["subtitles"]:
+                        if apply_font_all and font_scale is not None:
+                            for lg in target_langs:
+                                rl = ensure_ratio_layout(sub, lg)
+                                rl["font_scale"] = float(font_scale)
+                        if sub["id"] == sub_id:
+                            if "enabled" in body:
+                                sub["enabled"] = bool(body["enabled"])
+                            if "start" in body and body["start"] is not None:
+                                sub["start"] = round(max(0.0, float(body["start"])), 3)
+                            if "end" in body and body["end"] is not None:
+                                sub["end"] = round(max(sub["start"] + 0.05, float(body["end"])), 3)
+                                sub["duration"] = round(sub["end"] - sub["start"], 3)
+                            if "fade_in" in body and body["fade_in"] is not None:
+                                sub["fade_in"] = round(max(0.0, float(body["fade_in"])), 3)
+                            if "fade_out" in body and body["fade_out"] is not None:
+                                sub["fade_out"] = round(max(0.0, float(body["fade_out"])), 3)
+                            if body.get("reset"):
+                                # Reset layout strictly for the active ratio without disturbing other ratios!
+                                for lg in target_langs:
+                                    ov = sub.get("overrides", {}).get(lg)
+                                    if isinstance(ov, dict):
+                                        if isinstance(ov.get("layouts"), dict):
+                                            ov["layouts"].pop(ratio, None)
+                                        elif ratio == "16:9":
+                                            for lk in ("snap_preset", "offset_x_pct", "offset_y_pct", "font_scale", "align"):
+                                                ov.pop(lk, None)
+                                        if lg == lang:
+                                            ov.pop("text", None)
+                            else:
+                                # Text edits stay on the active language
+                                if "text" in body:
+                                    sub.setdefault("overrides", {}).setdefault(lang, {})["text"] = body["text"]
+                                # Layout changes (snap, alignment, offsets, font scale) are strictly isolated per ratio!
+                                layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align")
+                                if any(k in body for k in layout_keys):
+                                    for lg in target_langs:
+                                        rl = ensure_ratio_layout(sub, lg)
+                                        if font_scale is not None:
+                                            rl["font_scale"] = float(font_scale)
+                                        if "offset_x_pct" in body:
+                                            rl["offset_x_pct"] = float(body["offset_x_pct"])
+                                        if "offset_y_pct" in body:
+                                            rl["offset_y_pct"] = float(body["offset_y_pct"])
+                                        if "snap_preset" in body:
+                                            rl["snap_preset"] = body["snap_preset"] or ""
+                                        if "align" in body:
+                                            rl["align"] = body["align"]
+                    _mark_concurrent_groups(proj["subtitles"])
+                    proj["risk"] = analyze_project_risks(proj["subtitles"], STATE.settings["fonts"], STATE.measurer)
+                    saved_at = STATE.persist_session()
+                    self._send_json({"project": proj, "saved_at": saved_at, "undo": STATE.undo_meta()})
+                return
+
+            if p == "/api/project/snap-all-safe":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    ratio = body.get("ratio") or "16:9"
+                    STATE.push_undo(f"{ratio} 全片对齐安全框")
+                    for sub in proj["subtitles"]:
+                        if ratio == "16:9":
+                            fx, fy = float(sub["fcp_x"]), float(sub["fcp_y"])
+                            al = sub.get("align", "left")
+                            is_bot = fy <= -220.0
+                            if al == "right" or fx > 260.0:
+                                snap = "bottom-right" if is_bot else "middle-right"
+                            elif al == "center" and abs(fx) <= 200.0:
+                                snap = "bottom-center" if is_bot else "top-center"
+                            else:
+                                snap = "bottom-left" if is_bot else "middle-left"
+                        else:
+                            # Vertical ratios default cleanly to top-center safe frame
+                            snap = "top-center"
+                        for lg in TARGET_LANGS:
+                            ov = sub.setdefault("overrides", {}).setdefault(lg, {})
+                            if "layouts" not in ov or not isinstance(ov.get("layouts"), dict):
+                                leg = {}
+                                for lk in ("snap_preset", "offset_x_pct", "offset_y_pct", "font_scale", "align"):
+                                    if lk in ov:
+                                        leg[lk] = ov.pop(lk)
+                                ov["layouts"] = {"16:9": leg} if leg else {}
+                            rl = ov["layouts"].setdefault(ratio, {})
+                            rl["snap_preset"] = snap
+                            rl["offset_x_pct"] = 0.0
+                            rl["offset_y_pct"] = 0.0
+                    proj["risk"] = analyze_project_risks(proj["subtitles"], STATE.settings["fonts"], STATE.measurer)
+                    saved_at = STATE.persist_session()
+                    self._send_json({"project": proj, "saved_at": saved_at, "undo": STATE.undo_meta()})
+                return
+
+            if p == "/api/project/update-shot":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    STATE.push_undo("调整竖屏镜头构图")
+                    shot_id = body.get("shot_id")
+                    for sh in proj["shots"]:
+                        if sh["id"] == shot_id:
+                            if "mode" in body:
+                                sh["mode"] = body["mode"]
+                            if "offset_x" in body:
+                                sh["offset_x"] = max(-1.0, min(1.0, float(body["offset_x"])))
+                            if "scale" in body:
+                                sh["scale"] = max(0.55, min(1.0, float(body["scale"])))
+                            break
+                    saved_at = STATE.persist_session()
+                    self._send_json({"shots": proj["shots"], "saved_at": saved_at, "undo": STATE.undo_meta()})
+                return
+
+            if p == "/api/project/undo":
+                with STATE.lock:
+                    if not STATE.current_project or not STATE.undo_stack:
+                        self._send_json({"ok": False, "project": STATE.current_project, "undo": STATE.undo_meta()})
+                        return
+                    prev = STATE.undo_stack.pop()
+                    cur = STATE._snapshot_project(prev["label"])
+                    if cur:
+                        STATE.redo_stack.append(cur)
+                    STATE.apply_snapshot(prev)
+                    saved_at = STATE.persist_session()
+                    self._send_json({
+                        "ok": True,
+                        "action_label": prev["label"],
+                        "project": STATE.current_project,
+                        "saved_at": saved_at,
+                        "undo": STATE.undo_meta(),
+                    })
+                return
+
+            if p == "/api/project/redo":
+                with STATE.lock:
+                    if not STATE.current_project or not STATE.redo_stack:
+                        self._send_json({"ok": False, "project": STATE.current_project, "undo": STATE.undo_meta()})
+                        return
+                    nxt = STATE.redo_stack.pop()
+                    cur = STATE._snapshot_project(nxt["label"])
+                    if cur:
+                        STATE.undo_stack.append(cur)
+                    STATE.apply_snapshot(nxt)
+                    saved_at = STATE.persist_session()
+                    self._send_json({
+                        "ok": True,
+                        "action_label": nxt["label"],
+                        "project": STATE.current_project,
+                        "saved_at": saved_at,
+                        "undo": STATE.undo_meta(),
+                    })
+                return
+
+            if p == "/api/project/update-meta":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    if "base_name" in body:
+                        proj["base_name"] = str(body["base_name"]).strip()
+                    if "ending_start" in body:
+                        val = body["ending_start"]
+                        proj["timeline"]["ending_start"] = None if val in ("", None) else float(val)
+                    saved_at = STATE.persist_session()
+                    self._send_json({"project": proj, "saved_at": saved_at})
+                return
+
+            if p == "/api/session/save-ui":
+                with STATE.lock:
+                    STATE.ui_state.update(body or {})
+                    saved_at = STATE.persist_session()
+                    self._send_json({"ok": True, "saved_at": saved_at})
+                return
+
+            if p == "/api/session/clear":
+                with STATE.lock:
+                    STATE.current_project = None
+                    STATE.ui_state = {}
+                    STATE.restored_from_cache = False
+                    STATE.last_saved_at = ""
+                    clear_session_cache()
+                    self._send_json({"ok": True})
+                return
+
+            if p == "/api/project/export-csv":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    out_path = body.get("path") or os.path.join(
+                        STATE.settings.get("output_root", str(WORKSPACE_ROOT)),
+                        f"{proj['base_name']}_校对后字幕表.csv",
+                    )
+                    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+                    with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
+                        w = csv.writer(f)
+                        w.writerow(["序号", "开始时间(s)", "结束时间(s)", *TARGET_LANGS])
+                        for sub in proj["subtitles"]:
+                            row = [sub["index"], sub["start"], sub["end"]]
+                            for lg in TARGET_LANGS:
+                                ov_txt = sub.get("overrides", {}).get(lg, {}).get("text")
+                                row.append(ov_txt if ov_txt is not None else sub["texts"].get(lg, ""))
+                            w.writerow(row)
+                    self._send_json({"ok": True, "path": out_path})
+                return
+
+            if p == "/api/preview":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    settings = json.loads(json.dumps(STATE.settings))
+                    snap = json.loads(json.dumps(proj))
+
+                preset_id = body.get("preset_id")
+                preset = next((x for x in settings["presets"] if x["id"] == preset_id), None)
+                if not preset:
+                    ratio = body.get("ratio", "16:9")
+                    lang = body.get("lang", "CN")
+                    # 1. Exact (ratio, lang) match
+                    preset = next(
+                        (x for x in settings["presets"] if x["ratio"] == ratio and x["lang"] == lang),
+                        None,
+                    )
+                    # 2. Same ratio template (prefer US overseas asset slot for non-CN languages)
+                    if not preset:
+                        preferred_lang = "CN" if lang == "CN" else "US"
+                        ratio_tpl = next(
+                            (x for x in settings["presets"] if x["ratio"] == ratio and x["lang"] == preferred_lang),
+                            next((x for x in settings["presets"] if x["ratio"] == ratio), None),
+                        )
+                        if ratio_tpl:
+                            preset = dict(ratio_tpl)
+                            preset["lang"] = lang
+                        else:
+                            preset = dict(settings["presets"][0])
+                            preset["lang"] = lang
+
+                ts = float(body.get("timestamp", 10.0))
+                out_jpg = str(CACHE_DIR / f"preview_{uuid.uuid4().hex[:8]}.jpg")
+                res = render_preview_frame(
+                    video_path=snap["video"]["path"],
+                    video_duration=snap["video"]["duration"],
+                    timestamp=ts,
+                    preset=preset,
+                    subtitles=snap["subtitles"],
+                    shots=snap["shots"],
+                    ending_start=snap["timeline"]["ending_start"],
+                    ai_badges=snap["timeline"]["ai_badges"],
+                    settings=settings,
+                    out_jpg=out_jpg,
+                    watermark_timing=snap["timeline"].get("watermark_timing"),
+                    ending_timing=snap["timeline"].get("ending_timing"),
+                )
+                res["image_url"] = f"/api/file?path={out_jpg}&t={int(time.time()*1000)}"
+                self._send_json(res)
+                return
+
+            if p == "/api/jobs/start":
+                job = start_batch_job(
+                    preset_ids=body.get("preset_ids", []),
+                    output_dir=body.get("output_dir"),
+                    base_name=body.get("base_name"),
+                )
+                self._send_json({"job": job})
+                return
+
+            if p == "/api/settings/save":
+                with STATE.lock:
+                    merged = dict(STATE.settings)
+                    merged.update(body)
+                    STATE.settings = save_settings(merged)
+                    if STATE.current_project:
+                        STATE.current_project["risk"] = analyze_project_risks(
+                            STATE.current_project["subtitles"],
+                            STATE.settings["fonts"],
+                            STATE.measurer,
+                        )
+                    self._send_json({"settings": STATE.settings, "project": STATE.current_project})
+                return
+
+            if p == "/api/settings/reset-defaults":
+                with STATE.lock:
+                    STATE.settings["presets"] = default_presets()
+                    STATE.settings["fonts"] = default_fonts()
+                    STATE.settings["brand_assets"] = discover_default_brand_assets()
+                    STATE.settings = save_settings(STATE.settings)
+                    self._send_json({"settings": STATE.settings})
+                return
+
+            if p == "/api/logs/clear":
+                LOGGER.clear_memory()
+                LOGGER.info("System", "已清空当前日志视图缓存（磁盘日志文件仍安全保留）")
+                self._send_json({"ok": True})
+                return
+
+            if p == "/api/open-finder":
+                target = body.get("path", "")
+                if target and os.path.exists(target):
+                    if os.path.isfile(target):
+                        subprocess.Popen(["open", "-R", target])
+                    else:
+                        subprocess.Popen(["open", target])
+                    self._send_json({"ok": True})
+                else:
+                    self._send_json({"ok": False, "error": "路径不存在"}, status=404)
+                return
+
+            self.send_error(HTTPStatus.NOT_FOUND)
+        except Exception as e:
+            LOGGER.error("API", f"POST {p} 异常: {e}")
+            self._send_json({"error": str(e)}, status=400)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="K&F Video Delivery Studio local engine server")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=18765)
+    args = parser.parse_args()
+
+    server = ThreadingHTTPServer((args.host, args.port), StudioHandler)
+    actual_port = server.server_address[1]
+    print(f"KF_STUDIO_READY port={actual_port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

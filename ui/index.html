@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K&F Video Delivery Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Native macOS Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-traffic-spacer"></div>
+      <div class="brand-header">
+        <img class="brand-logo-img" src="/logo.png" alt="K&F" />
+        <div class="brand-text">
+          <div class="brand-name">Delivery Studio</div>
+          <div class="brand-sub">视频自动化交付系统</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="workspace">
+          <span class="nav-icon">▶</span>
+          <span class="nav-label">交付工作台</span>
+        </button>
+        <button class="nav-item" data-view="review">
+          <span class="nav-icon">✦</span>
+          <span class="nav-label">人工校对台</span>
+          <span id="nav-review-badge" class="nav-badge hidden">0</span>
+        </button>
+        <button class="nav-item" data-view="queue">
+          <span class="nav-icon">⚡</span>
+          <span class="nav-label">渲染队列</span>
+          <span id="nav-queue-badge" class="nav-badge queue hidden">0/12</span>
+        </button>
+        <button class="nav-item" data-view="library">
+          <span class="nav-icon">❖</span>
+          <span class="nav-label">品牌与预设库</span>
+        </button>
+        <button class="nav-item" data-view="history">
+          <span class="nav-icon">◷</span>
+          <span class="nav-label">历史与质检</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="btn-open-logs" class="nav-item subtle">
+          <span class="nav-icon">⌘</span>
+          <span class="nav-label">运行日志</span>
+        </button>
+        <button id="btn-open-settings" class="nav-item subtle">
+          <span class="nav-icon">⚙</span>
+          <span class="nav-label">偏好设置</span>
+        </button>
+        <button id="btn-open-version" class="version-pill" title="查看版本信息与更新日志">
+          <span id="sidebar-version-text">v1.0.0</span>
+          <span class="version-link">更新日志</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Content -->
+    <main class="main-stage">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="view-title" class="view-title">交付工作台</h1>
+          <span id="project-pill" class="status-pill hidden"></span>
+          <span id="autosave-pill" class="autosave-pill hidden">✓ 已自动保存</span>
+        </div>
+        <div class="topbar-right">
+          <button id="btn-load-sample" class="btn btn-ghost btn-sm hidden" title="一键载入工作区内的测试样例">
+            载入样例项目
+          </button>
+          <div class="output-chip" id="btn-pick-output" title="点击修改默认输出目录">
+            <span class="chip-label">输出目录</span>
+            <span id="topbar-output-path" class="chip-val">—</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- VIEW 1: WORKSPACE (Import + 12 Presets + Batch Render Queue) -->
+      <section id="view-workspace" class="view active">
+        <!-- Step 1: 3-Slot Drag & Drop -->
+        <div class="card drop-panel" id="global-drop-zone">
+          <div class="card-head">
+            <div>
+              <div class="card-title">① 素材输入</div>
+              <div class="card-desc">拖入以下 3 个文件，或直接将整个项目文件夹拖入窗口自动识别</div>
+            </div>
+            <div class="card-actions">
+              <button id="btn-clear-project" class="btn btn-ghost btn-sm hidden">清空当前项目</button>
+              <button id="btn-pick-folder" class="btn btn-secondary btn-sm">选择项目文件夹</button>
+              <button id="btn-parse-project" class="btn btn-primary btn-sm" disabled>解析并加载</button>
+            </div>
+          </div>
+
+          <div class="input-grid">
+            <div class="input-slot" data-slot="video">
+              <div class="slot-icon">🎬</div>
+              <div class="slot-body">
+                <div class="slot-title">4K 16:9 无字幕母版</div>
+                <div id="slot-video-val" class="slot-path">点击选择或拖入 .mp4 / .mov</div>
+              </div>
+              <span id="slot-video-tag" class="slot-tag">待选择</span>
+            </div>
+
+            <div class="input-slot" data-slot="timeline">
+              <div class="slot-icon">🎞</div>
+              <div class="slot-body">
+                <div class="slot-title">FCPXML 工程时间轴</div>
+                <div id="slot-timeline-val" class="slot-path">点击选择或拖入 .fcpxmld / .fcpxml / .srt</div>
+              </div>
+              <span id="slot-timeline-tag" class="slot-tag">待选择</span>
+            </div>
+
+            <div class="input-slot" data-slot="table">
+              <div class="slot-icon">📊</div>
+              <div class="slot-body">
+                <div class="slot-title">多语言字幕需求表</div>
+                <div id="slot-table-val" class="slot-path">点击选择或拖入 .csv / .xlsx</div>
+              </div>
+              <span id="slot-table-tag" class="slot-tag">待选择</span>
+            </div>
+          </div>
+
+          <!-- Loaded Project Meta Strip -->
+          <div id="project-meta-bar" class="meta-strip hidden">
+            <div class="meta-field">
+              <label>输出文件前缀</label>
+              <input id="input-base-name" type="text" class="input-inline" placeholder="例如：KF0104.0211.0010 解说视频" />
+            </div>
+            <div class="meta-stats" id="meta-stats-text"></div>
+            <button id="btn-go-review" class="btn btn-secondary btn-sm">前往人工校对 →</button>
+          </div>
+        </div>
+
+        <!-- Step 2: 12-Version Delivery Matrix -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">② 12 版本交付矩阵</div>
+              <div class="card-desc">默认全选 12 套标准版本；7 国 4K 严格 &lt; 100MB，自动按语系/画幅匹配角标、片尾及 AI 标识</div>
+            </div>
+            <div class="card-actions">
+              <button id="btn-select-all" class="btn btn-ghost btn-sm">全选</button>
+              <button id="btn-select-none" class="btn btn-ghost btn-sm">清空</button>
+            </div>
+          </div>
+
+          <div id="preset-groups-container" class="preset-groups"></div>
+        </div>
+
+        <!-- Sticky Action Footer -->
+        <div class="action-bar">
+          <div class="action-info">
+            <span id="action-summary">请先载入 3 个素材文件</span>
+            <span id="action-risk-hint" class="risk-hint hidden"></span>
+          </div>
+          <div class="action-buttons">
+            <button id="btn-start-render" class="btn btn-primary btn-lg" disabled>▶ 一键批量生成所选版本</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2B: DEDICATED RENDER QUEUE VIEW -->
+      <section id="view-queue" class="view">
+        <div id="queue-empty" class="empty-state">
+          <div class="empty-icon">⚡</div>
+          <div class="empty-title">当前没有正在执行的渲染任务</div>
+          <div class="empty-desc">在「交付工作台」勾选需要生成的版本，点击一键批量生成后会自动跳转至此</div>
+          <button class="btn btn-primary" data-jump="workspace">前往交付工作台</button>
+        </div>
+
+        <div id="queue-body" class="queue-page hidden">
+          <div class="card queue-hero">
+            <div class="queue-hero-top">
+              <div>
+                <div class="queue-hero-title" id="queue-title">正在批量渲染（0/12）</div>
+                <div class="queue-hero-desc" id="queue-desc">输出目录：—</div>
+              </div>
+              <div class="card-actions">
+                <button id="btn-queue-back" class="btn btn-ghost btn-sm" data-jump="workspace">返回工作台</button>
+                <button id="btn-open-qa-csv" class="btn btn-secondary btn-sm hidden">查看 QA 质检表</button>
+                <button id="btn-open-job-dir" class="btn btn-primary btn-sm hidden">在 Finder 中打开成品</button>
+              </div>
+            </div>
+            <div class="queue-overall-bar">
+              <div class="progress-track lg"><div id="queue-overall-fill" class="progress-fill" style="width:0%"></div></div>
+              <div class="queue-overall-stats">
+                <span id="queue-overall-pct" class="mono">0%</span>
+                <span id="queue-overall-time" class="mono">已用 00:00</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card queue-list-card">
+            <div id="queue-list" class="queue-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: HUMAN REVIEW & REAL-TIME PREVIEW STAGE -->
+      <section id="view-review" class="view">
+        <div id="review-empty" class="empty-state">
+          <div class="empty-icon">✦</div>
+          <div class="empty-title">尚未载入项目素材</div>
+          <div class="empty-desc">请先在「交付工作台」拖入 4K 母版、FCPXML 与字幕需求表</div>
+          <button class="btn btn-primary" data-jump="workspace">返回工作台</button>
+        </div>
+
+        <div id="review-body" class="review-layout hidden">
+          <!-- Top Risk Radar & Language Tabs -->
+          <div class="review-toolbar card">
+            <div class="lang-tabs" id="review-lang-tabs"></div>
+            <div class="review-filters">
+              <div class="undo-group">
+                <button id="btn-undo" class="btn btn-secondary btn-sm" disabled title="撤销上一步校对操作 (Cmd+Z)">↩ 撤销</button>
+                <button id="btn-redo" class="btn btn-ghost btn-sm" disabled title="重做 (Cmd+Shift+Z)">↪ 重做</button>
+              </div>
+              <label class="toggle-chip sync-chip" title="开启后，调整位置、对齐安全框、字号缩放时自动同步到全部 7 国语言，改 1 次省 7 倍时间！">
+                <input type="checkbox" id="chk-sync-all-langs" checked />
+                <span>同步排版至全 7 语种</span>
+              </label>
+              <button id="btn-snap-all-safe" class="btn btn-secondary btn-sm" title="一键把全片 7 语种所有字幕按左/中/右精准贴齐安全框">全片对齐安全框</button>
+              <label class="toggle-chip">
+                <input type="checkbox" id="chk-only-warnings" />
+                <span>仅看预警</span>
+              </label>
+              <button id="btn-export-csv" class="btn btn-ghost btn-sm">导出字幕表</button>
+              <button id="btn-confirm-review" class="btn btn-primary btn-sm">校对完成 → 去交付</button>
+            </div>
+          </div>
+
+          <!-- Split Main Area: Left Subtitle Editor | Right Real-Time Preview -->
+          <div class="review-split">
+            <!-- Left: Subtitle List + Fine Tuning -->
+            <div class="review-left card">
+              <div class="sub-list" id="review-sub-list"></div>
+
+              <div id="sub-editor-panel" class="sub-editor hidden">
+                <div class="editor-head">
+                  <span id="editor-sub-label" class="editor-label">第 1 条</span>
+                  <div class="editor-head-actions">
+                    <label class="toggle-chip sm" title="取消勾选后该条将跳过不渲染（适合过滤掉多余装饰字）">
+                      <input type="checkbox" id="chk-sub-enabled" checked />
+                      <span>启用</span>
+                    </label>
+                    <button id="btn-reset-sub" class="btn btn-ghost btn-xs">重置排版</button>
+                  </div>
+                </div>
+                <div class="editor-time-row four">
+                  <label>入点 <input id="inp-sub-start" type="number" step="0.04" min="0" /></label>
+                  <label>出点 <input id="inp-sub-end" type="number" step="0.04" min="0.04" /></label>
+                  <label>淡入 <input id="inp-sub-fi" type="number" step="0.05" min="0" max="3" /></label>
+                  <label>淡出 <input id="inp-sub-fo" type="number" step="0.05" min="0" max="3" /></label>
+                </div>
+                <textarea id="editor-text" class="editor-textarea" rows="2" placeholder="直接按 Enter 可指定精确换行位置（文案仅改当前语种）"></textarea>
+                <div class="snap-bar">
+                  <span class="snap-label">贴齐安全框</span>
+                  <div class="snap-btns" id="snap-preset-btns">
+                    <button class="snap-btn" data-snap="bottom-left" title="左对齐贴安全框左下">左下</button>
+                    <button class="snap-btn" data-snap="bottom-center" title="居中贴安全框底边">底中</button>
+                    <button class="snap-btn" data-snap="bottom-right" title="右对齐贴安全框右下">右下</button>
+                    <button class="snap-btn" data-snap="middle-left" title="左对齐贴安全框左中">左中</button>
+                    <button class="snap-btn" data-snap="middle-right" title="右对齐贴安全框右中">右中</button>
+                    <button class="snap-btn" data-snap="top-center" title="居中贴安全框顶边">顶中</button>
+                  </div>
+                </div>
+                <div class="editor-controls">
+                  <div class="ctrl-item">
+                    <label>字号微调 <span id="lbl-font-scale">100%</span></label>
+                    <div class="ctrl-inline">
+                      <input id="rng-font-scale" type="range" min="0.7" max="1.25" step="0.02" value="1.0" />
+                      <button id="btn-apply-lang-scale" class="btn btn-ghost btn-xs" title="将该字号比例应用到全片所有字幕（受同步全7语种开关控制）">应用全片</button>
+                    </div>
+                  </div>
+                  <div class="ctrl-row">
+                    <div class="ctrl-item">
+                      <label>微调水平 <span id="lbl-off-x">0%</span></label>
+                      <input id="rng-off-x" type="range" min="-0.3" max="0.3" step="0.01" value="0" />
+                    </div>
+                    <div class="ctrl-item">
+                      <label>微调垂直 <span id="lbl-off-y">0%</span></label>
+                      <input id="rng-off-y" type="range" min="-0.3" max="0.3" step="0.01" value="0" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Live WYSIWYG Frame Preview + Per-Shot Vertical Reframe -->
+            <div class="review-right card">
+              <div class="preview-head">
+                <div class="ratio-switcher" id="preview-ratio-tabs">
+                  <button class="seg-btn active" data-ratio="16:9">16:9 横屏</button>
+                  <button class="seg-btn" data-ratio="3:4">3:4 竖屏</button>
+                  <button class="seg-btn" data-ratio="9:16">9:16 TikTok</button>
+                </div>
+                <div class="preview-meta">
+                  <label class="toggle-chip sm" title="显示字幕边距与社媒界面（如 TikTok 右侧/底部按钮）安全参考线，避免字幕被平台 UI 遮挡">
+                    <input type="checkbox" id="chk-safe-guides" />
+                    <span>安全线</span>
+                  </label>
+                  <span id="preview-res-label" class="mono">3840×2160</span>
+                  <span id="preview-ts-label" class="mono">00:10.0</span>
+                </div>
+              </div>
+
+              <div class="preview-canvas-wrap">
+                <div class="preview-stage" id="preview-stage">
+                  <img id="preview-img" class="preview-img" alt="实时预览帧" />
+                  <div id="preview-guides" class="safe-guides hidden"></div>
+                  <div id="preview-spinner" class="preview-spinner hidden">渲染预览中...</div>
+                </div>
+              </div>
+
+              <!-- Timeline Scrubber -->
+              <div class="scrubber-bar">
+                <button id="btn-prev-sub" class="btn btn-ghost btn-xs">◀ 上一条</button>
+                <input id="rng-timeline" type="range" min="0" max="28" step="0.2" value="10" />
+                <button id="btn-next-sub" class="btn btn-ghost btn-xs">下一条 ▶</button>
+              </div>
+
+              <!-- Per-Shot Vertical Reframe Strip (Active for 3:4 and 9:16) -->
+              <div id="shot-reframe-panel" class="shot-panel hidden">
+                <div class="shot-panel-head">
+                  <div class="shot-panel-title">按 FCPXML 镜头分段构图（3:4 与 9:16 自动同步）</div>
+                  <div id="active-shot-controls" class="shot-mode-bar">
+                    <button class="mode-btn active" data-mode="crop" title="满屏裁切，可拖动焦点">满屏裁切</button>
+                    <button class="mode-btn" data-mode="fit_blur" title="完整保留16:9画面 + 上下高斯模糊背景，适合全家福平铺">完整+模糊底</button>
+                    <button class="mode-btn" data-mode="lr_to_tb" title="将16:9左右分屏转为上下分屏对比">左右→上下分屏</button>
+                    <button class="mode-btn" data-mode="custom_scale" title="自定义缩放比例 + 模糊底">自由缩放</button>
+                  </div>
+                </div>
+                <div id="shot-slider-row" class="shot-slider-row">
+                  <label id="shot-slider-label">水平焦点偏移：<span id="lbl-shot-val">0%</span></label>
+                  <input id="rng-shot-val" type="range" min="-1" max="1" step="0.05" value="0" />
+                </div>
+                <div id="shot-filmstrip" class="shot-filmstrip"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: BRAND ASSETS & PRESET LIBRARY -->
+      <section id="view-library" class="view">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">品牌资产四槽位（一次绑定，永久复用）</div>
+              <div class="card-desc">全画幅透明角标 PNG 与透明通道片尾 MOV；系统自动按 16:9 中文 / 16:9 海外 / 3:4 中英文精准匹配</div>
+            </div>
+            <div class="card-actions">
+              <button id="btn-reset-library" class="btn btn-ghost btn-sm">恢复自动发现默认</button>
+              <button id="btn-save-library" class="btn btn-primary btn-sm">保存配置</button>
+            </div>
+          </div>
+          <div id="brand-slots-editor" class="brand-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">AI 标识资产（默认跟随 FCPXML 自动叠加）</div>
+              <div class="card-desc">当 FCPXML 含有 AI 标识片段时，按输出画幅自动叠加对应比例透明 PNG</div>
+            </div>
+          </div>
+          <div id="ai-badges-editor" class="ai-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">12 版本预设规则与命名模板</div>
+              <div class="card-desc">支持自定义体积上限（MB）及文件名规则（<code>{base}</code> 会自动替换为项目前缀）</div>
+            </div>
+          </div>
+          <div id="presets-table-wrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: HISTORY & AUTO-QA -->
+      <section id="view-history" class="view">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">历史交付记录与 Auto-QA 体检单</div>
+              <div class="card-desc">自动归档每次批量交付的成品目录、体积/分辨率质检状态</div>
+            </div>
+            <button id="btn-refresh-history" class="btn btn-ghost btn-sm">刷新</button>
+          </div>
+          <div id="history-list" class="history-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Preferences Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>系统偏好设置</h3>
+        <button id="btn-close-settings" class="btn btn-ghost btn-xs">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>默认成品输出根目录</label>
+          <div class="input-with-btn">
+            <input id="pref-output-root" type="text" />
+            <button id="btn-pref-browse" class="btn btn-secondary btn-sm">浏览</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>并发渲染路数（Apple Silicon 推荐 2 路）</label>
+          <select id="pref-concurrency">
+            <option value="1">1 路（安静节能）</option>
+            <option value="2">2 路（均衡推荐）</option>
+            <option value="3">3 路（高效）</option>
+            <option value="4">4 路（极速满载）</option>
+          </select>
+        </div>
+        <div class="form-row inline">
+          <label>启用 Apple Silicon VideoToolbox 硬件加速</label>
+          <input id="pref-hw-accel" type="checkbox" />
+        </div>
+        <div class="form-row inline">
+          <label>默认跟随 FCPXML 自动叠加对应比例 AI标识.png</label>
+          <input id="pref-ai-badge" type="checkbox" />
+        </div>
+        <div class="form-row">
+          <label>片尾黑场淡出时长（秒）</label>
+          <input id="pref-fade-dur" type="number" step="0.1" min="0.2" max="3.0" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-cancel-settings" class="btn btn-ghost">取消</button>
+        <button id="btn-save-settings" class="btn btn-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Logs & Diagnostics Modal -->
+  <div id="logs-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <div class="modal-title-group">
+          <h3>运行日志与环境诊断</h3>
+          <span id="logs-sys-meta" class="mono muted-sm"></span>
+        </div>
+        <button id="btn-close-logs" class="btn btn-ghost btn-xs">✕</button>
+      </div>
+      <div class="modal-body logs-body">
+        <div id="diag-checks-bar" class="diag-bar"></div>
+        <div class="logs-toolbar">
+          <div class="logs-levels" id="logs-level-tabs">
+            <button class="seg-btn active" data-lvl="ALL">全部</button>
+            <button class="seg-btn" data-lvl="INFO">INFO</button>
+            <button class="seg-btn" data-lvl="WARN">WARN</button>
+            <button class="seg-btn" data-lvl="ERROR">ERROR</button>
+          </div>
+          <input id="logs-search" type="text" class="logs-search" placeholder="筛选关键字 / 模块..." />
+          <label class="toggle-chip sm">
+            <input type="checkbox" id="chk-logs-auto" checked />
+            <span>实时刷新</span>
+          </label>
+          <button id="btn-logs-clear" class="btn btn-ghost btn-xs">清空</button>
+          <button id="btn-logs-copy" class="btn btn-secondary btn-xs">复制诊断日志</button>
+          <button id="btn-logs-open-dir" class="btn btn-secondary btn-xs">打开日志目录</button>
+        </div>
+        <div id="logs-console" class="logs-console mono"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Version & Changelog Modal -->
+  <div id="version-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-version">
+      <div class="modal-head">
+        <div class="modal-title-group">
+          <img class="brand-logo-sm" src="/logo.png" alt="K&F" />
+          <div>
+            <h3 id="ver-app-name">K&amp;F Video Delivery Studio</h3>
+            <div id="ver-meta-line" class="muted-sm mono">v1.0.0</div>
+          </div>
+        </div>
+        <button id="btn-close-version" class="btn btn-ghost btn-xs">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="ver-changelog-list" class="changelog-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-ver-open-logs" class="btn btn-secondary btn-sm">打开环境体检与日志</button>
+        <button id="btn-ver-ok" class="btn btn-primary btn-sm">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
