@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## v1.1.9 (2026-12-18 · Build 20261218.11)
+
+- **全系统版本兼容修复**：为原生 Swift 宿主程序与 CoreText 字幕引擎显式指定 `-target arm64-apple-macos12.0`，彻底解决低于 macOS 27.2 系统的同事电脑提示「应用程序无法打开」的问题（全面支持 macOS 12 Monterey 至最新 macOS 27+）。
+- 优化分享压缩包解压目录命名。
+
 ## v1.1.8 (2026-12-18 · Build 20261218.10)
 
 - **彻底根治只读挂载更新失败 (`Errno 30`)**：当 `.app` 运行在 macOS App Translocation 或只读目录时，在线更新自动切换至用户可写目录 `~/Library/Application Support/KFVideoDeliveryStudio/live_app/` 并进程内热重启生效，同时自动继承 `.app` 内置的 FFmpeg 与品牌素材。

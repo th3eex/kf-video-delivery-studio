@@ -25,15 +25,17 @@ APP_BUILD=$(python3 -c "import json; print(json.load(open('$PROJECT_ROOT/VERSION
 
 mkdir -p "$PROJECT_ROOT/bin" "$MODULE_CACHE"
 
-echo "[1/5] Compiling native CoreText subtitle engine (text-renderer)..."
-swiftc -O -module-cache-path "$MODULE_CACHE" \
+MIN_MACOS_TARGET="arm64-apple-macos12.0"
+
+echo "[1/5] Compiling native CoreText subtitle engine (text-renderer, min macOS 12.0)..."
+swiftc -O -target "$MIN_MACOS_TARGET" -module-cache-path "$MODULE_CACHE" \
   "$SCRIPT_DIR/text_renderer.swift" \
   -o "$PROJECT_ROOT/bin/text-renderer"
 
-echo "[2/5] Compiling native macOS AppKit/WKWebView desktop host..."
+echo "[2/5] Compiling native macOS AppKit/WKWebView desktop host (min macOS 12.0)..."
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-swiftc -O -module-cache-path "$MODULE_CACHE" \
+swiftc -O -target "$MIN_MACOS_TARGET" -module-cache-path "$MODULE_CACHE" \
   "$SCRIPT_DIR/app_main.swift" \
   -framework AppKit -framework WebKit -framework UserNotifications \
   -o "$APP_BUNDLE/Contents/MacOS/KFVideoDeliveryStudio"
@@ -94,7 +96,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>
-  <string>13.0</string>
+  <string>12.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAppTransportSecurity</key>
@@ -119,8 +121,9 @@ if [[ "$MAKE_RELEASE_ZIP" -eq 1 ]]; then
   TAG_SUFFIX=""
   [[ "$BUNDLE_BRAND" -eq 1 ]] && TAG_SUFFIX="_全量版"
   ZIP_PATH="$RELEASE_DIR/K&F_Video_Delivery_Studio_v${APP_VERSION}${TAG_SUFFIX}.zip"
-  STAGE_DIR="/tmp/kf_release_stage"
-  rm -rf "$STAGE_DIR" "$ZIP_PATH"
+  STAGE_ROOT="/tmp/kf_release_stage_root"
+  STAGE_DIR="$STAGE_ROOT/K&F_Video_Delivery_Studio_v${APP_VERSION}"
+  rm -rf "$STAGE_ROOT" "$ZIP_PATH"
   mkdir -p "$STAGE_DIR"
   cp -RX "$APP_BUNDLE" "$STAGE_DIR/$APP_NAME"
   cat > "$STAGE_DIR/同事安装与使用说明.txt" << 'README_EOF'
@@ -147,8 +150,8 @@ README_EOF
 
   echo "[+] Creating team distribution archive: $ZIP_PATH"
   ditto -c -k --sequesterRsrc --keepParent "$STAGE_DIR" "$ZIP_PATH" 2>/dev/null || \
-    (cd "$STAGE_DIR" && zip -qry "$ZIP_PATH" "$APP_NAME" "同事安装与使用说明.txt")
-  rm -rf "$STAGE_DIR"
+    (cd "$STAGE_ROOT" && zip -qry "$ZIP_PATH" "K&F_Video_Delivery_Studio_v${APP_VERSION}")
+  rm -rf "$STAGE_ROOT"
   echo "RELEASE ARCHIVE READY: $ZIP_PATH ($(du -sh "$ZIP_PATH" | awk '{print $1}'))"
 fi
 
