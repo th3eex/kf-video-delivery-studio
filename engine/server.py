@@ -60,6 +60,7 @@ from .renderer import (
     write_qa_report_csv,
 )
 from .subtitle_table import TARGET_LANGS, _mark_concurrent_groups, align_timeline_and_table, parse_subtitle_table
+from .updater import check_for_updates, download_and_install_update
 from .xmp_tagger import SYNTHETIC_TAG, has_synthetic_tag
 
 UI_DIR = PROJECT_ROOT / "ui"
@@ -77,6 +78,13 @@ class AppState:
         self.jobs: Dict[str, Dict[str, Any]] = {}
         self.undo_stack: List[Dict[str, Any]] = []
         self.redo_stack: List[Dict[str, Any]] = []
+        self.update_status: Dict[str, Any] = {
+            "state": "idle",       # idle | downloading | verifying | installing | ready_restart | error
+            "progress": 0.0,
+            "message": "",
+            "latest": None,
+            "app_bundle": "",
+        }
         self.restored_from_cache: bool = False
         self.last_saved_at: str = ""
         vinfo = load_version_info()
@@ -634,6 +642,11 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(collect_diagnostics())
                 return
 
+            if p == "/api/update/status":
+                with STATE.lock:
+                    self._send_json(STATE.update_status)
+                return
+
             if p == "/api/project":
                 with STATE.lock:
                     self._send_json({"project": STATE.current_project})
@@ -1043,6 +1056,65 @@ class StudioHandler(BaseHTTPRequestHandler):
                 LOGGER.clear_memory()
                 LOGGER.info("System", "已清空当前日志视图缓存（磁盘日志文件仍安全保留）")
                 self._send_json({"ok": True})
+                return
+
+            if p == "/api/update/check":
+                repo_url = (body.get("repo_url") if "repo_url" in body else STATE.settings.get("update_repo_url")) or ""
+                token = (body.get("token") if "token" in body else STATE.settings.get("update_token")) or ""
+                info = check_for_updates(repo_url, token=token)
+                with STATE.lock:
+                    STATE.update_status["latest"] = info
+                self._send_json({"update": info})
+                return
+
+            if p == "/api/update/install":
+                with STATE.lock:
+                    if STATE.update_status.get("state") in ("downloading", "verifying", "installing"):
+                        self._send_json({"ok": True, "status": STATE.update_status})
+                        return
+                    latest = STATE.update_status.get("latest") or {}
+                    dl_url = body.get("download_url") or latest.get("download_url") or ""
+                    sha = body.get("sha256") or latest.get("sha256") or ""
+                    token = STATE.settings.get("update_token") or ""
+                    if not dl_url:
+                        raise ValueError("未找到可用的更新包下载地址，请先检查更新")
+                    STATE.update_status.update({
+                        "state": "downloading",
+                        "progress": 1.0,
+                        "message": "准备下载更新包...",
+                        "app_bundle": "",
+                    })
+
+                def _run_update():
+                    def on_p(stage: str, pct: float, msg: str):
+                        with STATE.lock:
+                            STATE.update_status.update({"state": stage, "progress": round(pct, 1), "message": msg})
+
+                    try:
+                        res = download_and_install_update(
+                            download_url=dl_url,
+                            expected_sha256=sha,
+                            token=token,
+                            progress_cb=on_p,
+                        )
+                        with STATE.lock:
+                            STATE.update_status.update({
+                                "state": "ready_restart",
+                                "progress": 100.0,
+                                "message": "更新已安装完成，正在重启进入新版...",
+                                "app_bundle": res.get("app_bundle", ""),
+                            })
+                    except Exception as e:
+                        LOGGER.error("Updater", f"在线更新失败: {e}")
+                        with STATE.lock:
+                            STATE.update_status.update({
+                                "state": "error",
+                                "message": str(e),
+                            })
+
+                threading.Thread(target=_run_update, daemon=True).start()
+                with STATE.lock:
+                    self._send_json({"ok": True, "status": STATE.update_status})
                 return
 
             if p == "/api/open-finder":

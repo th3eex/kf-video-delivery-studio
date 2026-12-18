@@ -158,6 +158,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
         let basePath = env["PATH"] ?? "/usr/bin:/bin"
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(basePath)"
         env["PYTHONUNBUFFERED"] = "1"
+        env["KF_APP_BUNDLE_PATH"] = Bundle.main.bundlePath
         proc.environment = env
 
         let outPipe = Pipe()
@@ -280,6 +281,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
                 }
             }
             sendCallbackToJS(cbId: cbId, result: ["ok": true])
+
+        case "relaunchApp":
+            let bundlePath = (payload["app_bundle"] as? String) ?? Bundle.main.bundlePath
+            let targetPath = bundlePath.isEmpty ? Bundle.main.bundlePath : bundlePath
+            let launcher = Process()
+            launcher.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            launcher.arguments = ["-c", "sleep 1.2 && open -n \"\(targetPath.replacingOccurrences(of: "\"", with: "\\\""))\""]
+            try? launcher.run()
+            sendCallbackToJS(cbId: cbId, result: ["ok": true])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                NSApp.terminate(nil)
+            }
+
+        case "openExternal":
+            if let urlStr = payload["url"] as? String, let url = URL(string: urlStr) {
+                NSWorkspace.shared.open(url)
+                sendCallbackToJS(cbId: cbId, result: ["ok": true])
+            } else {
+                sendCallbackToJS(cbId: cbId, result: ["ok": false])
+            }
 
         default:
             sendCallbackToJS(cbId: cbId, result: ["ok": false])

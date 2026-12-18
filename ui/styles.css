@@ -193,7 +193,41 @@ input:focus, textarea:focus, select:focus {
   cursor: pointer;
 }
 .version-pill:hover { border-color: var(--accent); color: var(--text); }
+.version-pill.has-update {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .version-link { color: var(--accent); font-weight: 600; }
+.pref-divider {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.update-box {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--card-subtle);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.update-box.available {
+  border-color: rgba(242, 109, 33, 0.55);
+  background: var(--accent-soft);
+}
+.update-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.update-title { font-size: 12.5px; font-weight: 700; }
+.update-progress { display: flex; flex-direction: column; gap: 5px; }
 .brand-name { font-weight: 700; font-size: 13.5px; letter-spacing: -0.2px; }
 .brand-sub { font-size: 11px; color: var(--text-2); }
 

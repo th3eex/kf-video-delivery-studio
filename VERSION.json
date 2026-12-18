@@ -1,10 +1,20 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.0.0",
-  "build": "20261218.1",
+  "version": "1.1.0",
+  "build": "20261218.2",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.0",
+      "date": "2026-12-18",
+      "highlights": [
+        "新增 Gitee / GitHub Releases 在线自动更新引擎（支持公开与私有仓库 Token、启动静默检测、SHA256 校验、保留品牌素材热替换与自动重启）",
+        "打包脚本新增 --release-update 模式，一键生成 ~1.5 MB 极速增量更新包与 latest.json 供上传 Release",
+        "新增纯标准库 .xlsx 零依赖解析兜底，同事电脑无需安装 openpyxl 即可直读 Excel 字幕表",
+        "优化独立 .app 默认输出目录为桌面「K&F交付输出」"
+      ]
+    },
     {
       "version": "1.0.0",
       "date": "2026-12-18",

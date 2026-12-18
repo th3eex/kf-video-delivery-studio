@@ -53,9 +53,9 @@
           <span class="nav-icon">⚙</span>
           <span class="nav-label">偏好设置</span>
         </button>
-        <button id="btn-open-version" class="version-pill" title="查看版本信息与更新日志">
-          <span id="sidebar-version-text">v1.0.0</span>
-          <span class="version-link">更新日志</span>
+        <button id="btn-open-version" class="version-pill" title="查看版本信息、更新日志与在线检查更新">
+          <span id="sidebar-version-text">v1.1.0</span>
+          <span id="sidebar-update-label" class="version-link">检查更新</span>
         </button>
       </div>
     </aside>
@@ -434,6 +434,19 @@
           <label>片尾黑场淡出时长（秒）</label>
           <input id="pref-fade-dur" type="number" step="0.1" min="0.2" max="3.0" />
         </div>
+        <div class="pref-divider">在线更新源（Gitee / GitHub Releases）</div>
+        <div class="form-row">
+          <label>仓库地址（支持 Gitee / GitHub 仓库链接或 latest.json）</label>
+          <input id="pref-update-repo" type="text" placeholder="例如：https://gitee.com/your-org/kf-delivery-studio" />
+        </div>
+        <div class="form-row">
+          <label>私有仓库访问 Token（公开仓库留空即可）</label>
+          <input id="pref-update-token" type="password" placeholder="可选：Gitee / GitHub 只读 Token" />
+        </div>
+        <div class="form-row inline">
+          <label>启动时后台自动静默检查更新</label>
+          <input id="pref-auto-update" type="checkbox" />
+        </div>
       </div>
       <div class="modal-foot">
         <button id="btn-cancel-settings" class="btn btn-ghost">取消</button>
@@ -489,6 +502,23 @@
         <button id="btn-close-version" class="btn btn-ghost btn-xs">✕</button>
       </div>
       <div class="modal-body">
+        <div id="update-banner" class="update-box">
+          <div class="update-box-head">
+            <div>
+              <div id="update-status-title" class="update-title">在线更新就绪</div>
+              <div id="update-status-sub" class="muted-sm">点击下方「检查更新」连接 Gitee / GitHub Releases</div>
+            </div>
+            <div class="card-actions">
+              <button id="btn-check-update" class="btn btn-secondary btn-xs">检查更新</button>
+              <button id="btn-install-update" class="btn btn-primary btn-xs hidden">立即一键更新</button>
+            </div>
+          </div>
+          <div id="update-progress-wrap" class="update-progress hidden">
+            <div class="progress-track"><div id="update-progress-fill" class="progress-fill" style="width:0%"></div></div>
+            <div id="update-progress-msg" class="muted-sm">准备中...</div>
+          </div>
+          <ul id="update-remote-notes" class="cl-items hidden" style="margin-top:8px"></ul>
+        </div>
         <div id="ver-changelog-list" class="changelog-list"></div>
       </div>
       <div class="modal-foot">

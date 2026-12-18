@@ -11,12 +11,14 @@ const state = {
   activeJobId: null,
   jobStartedAt: null,
   jobPollTimer: null,
-  // Logs modal state
+  // Logs & update state
   logsLevel: "ALL",
   logsPollTimer: null,
   logsDir: "",
   lastDiagnostics: null,
   lastLogs: [],
+  latestUpdate: null,
+  updatePollTimer: null,
   // Review state
   reviewLang: "CN",
   reviewRatio: "16:9",
@@ -1012,10 +1014,136 @@ function closeLogsModal() {
   clearInterval(state.logsPollTimer);
 }
 
+function renderUpdateBox(info = state.latestUpdate) {
+  const box = $("#update-banner");
+  const titleEl = $("#update-status-title");
+  const subEl = $("#update-status-sub");
+  const installBtn = $("#btn-install-update");
+  const notesEl = $("#update-remote-notes");
+  const pill = $("#btn-open-version");
+  const pillLbl = $("#sidebar-update-label");
+
+  const repoConfigured = Boolean((state.settings?.update_repo_url || "").trim());
+  if (!info) {
+    box.classList.remove("available");
+    installBtn.classList.add("hidden");
+    notesEl.classList.add("hidden");
+    titleEl.textContent = repoConfigured ? "在线更新就绪" : "尚未配置 Gitee / GitHub 更新源";
+    subEl.textContent = repoConfigured
+      ? `更新源：${state.settings.update_repo_url}`
+      : "请在左下角「偏好设置」填入你们的 Gitee / GitHub 仓库地址";
+    return;
+  }
+
+  if (info.has_update) {
+    box.classList.add("available");
+    pill.classList.add("has-update");
+    pillLbl.textContent = `新版 v${info.remote_version}`;
+    titleEl.textContent = `发现新版本 v${info.remote_version}（当前 v${info.local_version}）`;
+    const sz = info.asset_size_mb ? ` · ${info.asset_size_mb} MB` : "";
+    subEl.textContent = `${info.release_date || ""} ${info.asset_name || ""}${sz}`.trim();
+    installBtn.classList.toggle("hidden", !info.download_url);
+    if (info.changelog && info.changelog.length) {
+      notesEl.innerHTML = info.changelog.map((x) => `<li>${escapeHtml(x)}</li>`).join("");
+      notesEl.classList.remove("hidden");
+    } else {
+      notesEl.classList.add("hidden");
+    }
+  } else {
+    box.classList.remove("available");
+    pill.classList.remove("has-update");
+    pillLbl.textContent = "检查更新";
+    installBtn.classList.add("hidden");
+    notesEl.classList.add("hidden");
+    titleEl.textContent = `当前已是最新版本 (v${info.local_version})`;
+    subEl.textContent = `已连接 ${info.provider.toUpperCase()} · 远端最新 v${info.remote_version}`;
+  }
+}
+
+async function runCheckUpdate(silent = false) {
+  const repoUrl = (state.settings?.update_repo_url || "").trim();
+  if (!repoUrl) {
+    if (!silent) {
+      showToast("请先在「偏好设置」中填写 Gitee 或 GitHub 仓库地址", 3500);
+      renderUpdateBox(null);
+    }
+    return;
+  }
+  const btn = $("#btn-check-update");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "检查中...";
+  }
+  try {
+    const { update } = await api("/api/update/check", {});
+    state.latestUpdate = update;
+    renderUpdateBox(update);
+    if (update.has_update) {
+      showToast(`发现新版本 v${update.remote_version}，可点击左下角一键更新`, 4500);
+    } else if (!silent) {
+      showToast(`当前 v${update.local_version} 已是最新版本`);
+    }
+  } catch (e) {
+    if (!silent) showToast("检查更新失败: " + e.message, 4000);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "检查更新";
+    }
+  }
+}
+
+async function startInstallUpdate() {
+  if (!state.latestUpdate?.download_url) return;
+  const installBtn = $("#btn-install-update");
+  const checkBtn = $("#btn-check-update");
+  const progWrap = $("#update-progress-wrap");
+  const progFill = $("#update-progress-fill");
+  const progMsg = $("#update-progress-msg");
+  installBtn.disabled = true;
+  checkBtn.disabled = true;
+  progWrap.classList.remove("hidden");
+  progFill.style.width = "4%";
+  progMsg.textContent = "正在启动在线下载...";
+
+  try {
+    await api("/api/update/install", {
+      download_url: state.latestUpdate.download_url,
+      sha256: state.latestUpdate.sha256 || "",
+    });
+    clearInterval(state.updatePollTimer);
+    state.updatePollTimer = setInterval(async () => {
+      try {
+        const st = await api("/api/update/status");
+        progFill.style.width = `${st.progress || 0}%`;
+        progMsg.textContent = st.message || "";
+        if (st.state === "ready_restart") {
+          clearInterval(state.updatePollTimer);
+          progFill.classList.add("done");
+          showToast("更新完成！正在自动重启软件...", 3000);
+          setTimeout(() => callNative("relaunchApp", { app_bundle: st.app_bundle || "" }), 600);
+        } else if (st.state === "error") {
+          clearInterval(state.updatePollTimer);
+          progFill.classList.add("failed");
+          installBtn.disabled = false;
+          checkBtn.disabled = false;
+          showToast("更新失败: " + st.message, 5000);
+        }
+      } catch (_) {}
+    }, 450);
+  } catch (e) {
+    installBtn.disabled = false;
+    checkBtn.disabled = false;
+    progMsg.textContent = "启动更新失败: " + e.message;
+    showToast("更新失败: " + e.message, 4500);
+  }
+}
+
 function openVersionModal() {
-  const v = state.versionInfo || { app_name: "K&F Video Delivery Studio", version: "1.0.0", build: "", release_date: "", changelog: [] };
+  const v = state.versionInfo || { app_name: "K&F Video Delivery Studio", version: "1.1.0", build: "", release_date: "", changelog: [] };
   $("#ver-app-name").textContent = v.app_name || "K&F Video Delivery Studio";
   $("#ver-meta-line").textContent = `版本 v${v.version} · Build ${v.build || "-"} · ${v.release_date || ""}`;
+  renderUpdateBox(state.latestUpdate);
   const list = $("#ver-changelog-list");
   list.innerHTML = (v.changelog || []).map((rel) => `
     <div class="cl-release">
@@ -1324,6 +1452,9 @@ function bindEvents() {
     $("#pref-hw-accel").checked = Boolean(state.settings.use_hw_accel);
     $("#pref-ai-badge").checked = Boolean(state.settings.ai_badge_auto);
     $("#pref-fade-dur").value = state.settings.ending_fade_duration ?? 1.0;
+    $("#pref-update-repo").value = state.settings.update_repo_url || "";
+    $("#pref-update-token").value = state.settings.update_token || "";
+    $("#pref-auto-update").checked = state.settings.auto_check_update !== false;
     $("#settings-modal").classList.remove("hidden");
   };
   $("#btn-open-settings").onclick = openPrefs;
@@ -1341,6 +1472,9 @@ function bindEvents() {
       use_hw_accel: $("#pref-hw-accel").checked,
       ai_badge_auto: $("#pref-ai-badge").checked,
       ending_fade_duration: Number($("#pref-fade-dur").value) || 1.0,
+      update_repo_url: $("#pref-update-repo").value.trim(),
+      update_token: $("#pref-update-token").value.trim(),
+      auto_check_update: $("#pref-auto-update").checked,
     });
     state.settings = settings;
     $("#topbar-output-path").textContent = basename(settings.output_root);
@@ -1388,6 +1522,8 @@ function bindEvents() {
   $("#btn-open-version").onclick = openVersionModal;
   $("#btn-close-version").onclick = () => $("#version-modal").classList.add("hidden");
   $("#btn-ver-ok").onclick = () => $("#version-modal").classList.add("hidden");
+  $("#btn-check-update").onclick = () => runCheckUpdate(false);
+  $("#btn-install-update").onclick = startInstallUpdate;
   $("#btn-ver-open-logs").onclick = () => {
     $("#version-modal").classList.add("hidden");
     openLogsModal();
@@ -1477,6 +1613,10 @@ async function bootstrap() {
       if (data.restored_from_cache) {
         showToast(`已自动恢复上次操作进度${data.last_saved_at ? `（保存于 ${data.last_saved_at}）` : ""}`, 3600);
       }
+    }
+    // Silent non-blocking update check 2s after startup if repo URL is configured
+    if (state.settings?.auto_check_update !== false && (state.settings?.update_repo_url || "").trim()) {
+      setTimeout(() => runCheckUpdate(true), 2000);
     }
   } catch (e) {
     showToast("初始化连接引擎失败: " + e.message, 5000);

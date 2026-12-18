@@ -9,11 +9,13 @@ APP_BUNDLE="$WORKSPACE_ROOT/$APP_NAME"
 MODULE_CACHE="/tmp/swift_cache"
 BUNDLE_BRAND=0
 MAKE_RELEASE_ZIP=0
+MAKE_UPDATE_ZIP=0
 
 for arg in "$@"; do
   case "$arg" in
-    --bundle-brand) BUNDLE_BRAND=1 ;;
-    --release-zip)  MAKE_RELEASE_ZIP=1 ;;
+    --bundle-brand)   BUNDLE_BRAND=1 ;;
+    --release-zip)    MAKE_RELEASE_ZIP=1 ;;
+    --release-update) MAKE_UPDATE_ZIP=1 ;;
   esac
 done
 
@@ -139,4 +141,47 @@ README_EOF
     (cd "$STAGE_DIR" && zip -qry "$ZIP_PATH" "$APP_NAME" "同事安装与使用说明.txt")
   rm -rf "$STAGE_DIR"
   echo "RELEASE ARCHIVE READY: $ZIP_PATH ($(du -sh "$ZIP_PATH" | awk '{print $1}'))"
+fi
+
+if [[ "$MAKE_UPDATE_ZIP" -eq 1 ]]; then
+  RELEASE_DIR="$WORKSPACE_ROOT/发布包"
+  mkdir -p "$RELEASE_DIR"
+  UPD_NAME="kf-studio-update-v${APP_VERSION}.zip"
+  UPD_ZIP="$RELEASE_DIR/$UPD_NAME"
+  UPD_STAGE="/tmp/kf_update_pkg_stage"
+  rm -rf "$UPD_STAGE" "$UPD_ZIP"
+  mkdir -p "$UPD_STAGE/kf-delivery-studio/bin" "$UPD_STAGE/app_meta"
+
+  cp -RX "$PROJECT_ROOT/engine" "$UPD_STAGE/kf-delivery-studio/engine"
+  cp -RX "$PROJECT_ROOT/ui" "$UPD_STAGE/kf-delivery-studio/ui"
+  cp -X "$PROJECT_ROOT/bin/text-renderer" "$UPD_STAGE/kf-delivery-studio/bin/text-renderer"
+  cp -X "$PROJECT_ROOT/VERSION.json" "$UPD_STAGE/kf-delivery-studio/VERSION.json"
+  cp -X "$PROJECT_ROOT/CHANGELOG.md" "$UPD_STAGE/kf-delivery-studio/CHANGELOG.md"
+  find "$UPD_STAGE" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+
+  cp -X "$APP_BUNDLE/Contents/MacOS/KFVideoDeliveryStudio" "$UPD_STAGE/app_meta/KFVideoDeliveryStudio"
+  cp -X "$APP_BUNDLE/Contents/Info.plist" "$UPD_STAGE/app_meta/Info.plist"
+  [[ -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]] && cp -X "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$UPD_STAGE/app_meta/AppIcon.icns"
+
+  (cd "$UPD_STAGE" && zip -qry "$UPD_ZIP" kf-delivery-studio app_meta)
+  rm -rf "$UPD_STAGE"
+
+  SHA=$(shasum -a 256 "$UPD_ZIP" | awk '{print $1}')
+  python3 -c "
+import json, os
+v = json.load(open('$PROJECT_ROOT/VERSION.json', encoding='utf-8'))
+latest_cl = (v.get('changelog') or [{}])[0].get('highlights', [])
+manifest = {
+    'version': v['version'],
+    'build': v['build'],
+    'release_date': v['release_date'],
+    'asset_name': '$UPD_NAME',
+    'size': os.path.getsize('$UPD_ZIP'),
+    'sha256': '$SHA',
+    'changelog': latest_cl,
+}
+open('$RELEASE_DIR/latest.json', 'w', encoding='utf-8').write(json.dumps(manifest, ensure_ascii=False, indent=2))
+"
+  echo "INCREMENTAL UPDATE READY: $UPD_ZIP ($(du -sh "$UPD_ZIP" | awk '{print $1}')) | sha256=${SHA[1,16]}..."
+  echo "MANIFEST READY: $RELEASE_DIR/latest.json"
 fi
