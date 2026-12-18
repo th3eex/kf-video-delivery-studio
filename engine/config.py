@@ -342,9 +342,16 @@ def default_fonts() -> Dict[str, Dict[str, Any]]:
     }
 
 
+def _default_output_root() -> str:
+    # When running as a standalone shared .app (e.g. in /Applications), NEVER output inside the .app bundle!
+    if ".app/Contents/Resources" in str(PROJECT_ROOT):
+        return str(Path.home() / "Desktop" / "K&F交付输出")
+    return str(WORKSPACE_ROOT / "交付输出")
+
+
 def load_settings() -> Dict[str, Any]:
     defaults = {
-        "output_root": str(WORKSPACE_ROOT / "交付输出"),
+        "output_root": _default_output_root(),
         "concurrency": 2,
         "use_hw_accel": True,
         "ai_badge_auto": True,

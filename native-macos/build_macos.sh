@@ -8,10 +8,14 @@ APP_NAME="K&F Video Delivery Studio.app"
 APP_BUNDLE="$WORKSPACE_ROOT/$APP_NAME"
 MODULE_CACHE="/tmp/swift_cache"
 BUNDLE_BRAND=0
+MAKE_RELEASE_ZIP=0
 
-if [[ "${1:-}" == "--bundle-brand" ]]; then
-  BUNDLE_BRAND=1
-fi
+for arg in "$@"; do
+  case "$arg" in
+    --bundle-brand) BUNDLE_BRAND=1 ;;
+    --release-zip)  MAKE_RELEASE_ZIP=1 ;;
+  esac
+done
 
 # Read version & build from VERSION.json (Single Source of Truth)
 APP_VERSION=$(python3 -c "import json; print(json.load(open('$PROJECT_ROOT/VERSION.json'))['version'])")
@@ -52,7 +56,7 @@ find "$EMBED_DIR" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || t
 if [[ "$BUNDLE_BRAND" -eq 1 && -d "$WORKSPACE_ROOT/K&F中英文视频LOGO" ]]; then
   echo "      Bundling K&F brand assets inside .app..."
   mkdir -p "$EMBED_DIR/brand_assets"
-  cp -R "$WORKSPACE_ROOT/K&F中英文视频LOGO" "$EMBED_DIR/brand_assets/K&F中英文视频LOGO"
+  cp -RX "$WORKSPACE_ROOT/K&F中英文视频LOGO" "$EMBED_DIR/brand_assets/K&F中英文视频LOGO"
 fi
 
 echo "[5/5] Writing Info.plist (v$APP_VERSION / build $APP_BUILD)..."
@@ -90,6 +94,49 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
 </plist>
 EOF
 
+# Ad-hoc sign so macOS Gatekeeper / Apple Silicon runs cleanly without binary integrity warnings
+codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
+
 # Touch bundle root so macOS Finder immediately refreshes the new K&F icon
 touch "$APP_BUNDLE"
 echo "DONE! Built shareable macOS app v$APP_VERSION (build $APP_BUILD) at: $APP_BUNDLE"
+
+if [[ "$MAKE_RELEASE_ZIP" -eq 1 ]]; then
+  RELEASE_DIR="$WORKSPACE_ROOT/发布包"
+  mkdir -p "$RELEASE_DIR"
+  TAG_SUFFIX=""
+  [[ "$BUNDLE_BRAND" -eq 1 ]] && TAG_SUFFIX="_全量版"
+  ZIP_PATH="$RELEASE_DIR/K&F_Video_Delivery_Studio_v${APP_VERSION}${TAG_SUFFIX}.zip"
+  STAGE_DIR="/tmp/kf_release_stage"
+  rm -rf "$STAGE_DIR" "$ZIP_PATH"
+  mkdir -p "$STAGE_DIR"
+  cp -RX "$APP_BUNDLE" "$STAGE_DIR/$APP_NAME"
+  cat > "$STAGE_DIR/同事安装与使用说明.txt" << 'README_EOF'
+K&F Video Delivery Studio — 团队安装说明
+========================================
+
+一、安装步骤（首次约 1 分钟）
+1. 将「K&F Video Delivery Studio.app」拖入「应用程序（Applications）」文件夹。
+2. 首次打开若 macOS 提示“无法验证开发者”或“已损坏”：
+   - 方法 A：右键点击 App → 选择「打开」→ 弹窗中再点一次「打开」；
+   - 方法 B：打开「终端」运行：
+     xattr -cr "/Applications/K&F Video Delivery Studio.app"
+     然后直接双击打开即可。
+
+二、环境检查（打开软件后看左下角「⌘ 运行日志」）
+1. FFmpeg（必需）：如状态栏显示 FFmpeg 未安装，打开「终端」执行：
+   brew install ffmpeg
+2. 字体（推荐）：确保本机已安装团队标准字体（思源黑体 Source Han Sans CN、Montserrat、Noto Sans JP）。
+3. 品牌角标与片尾：本全量包已完整内置 K&F 全套中英文角标、片尾及 AI 标识，开箱即用，无需手动配置。
+   成品默认输出到桌面「K&F交付输出」文件夹（可在左下角「⚙ 偏好设置」修改）。
+
+三、反馈与排查
+如遇任何报错，点左下角「⌘ 运行日志」→「复制诊断日志」，直接发给维护人即可快速定位。
+README_EOF
+
+  echo "[+] Creating team distribution archive: $ZIP_PATH"
+  ditto -c -k --sequesterRsrc --keepParent "$STAGE_DIR" "$ZIP_PATH" 2>/dev/null || \
+    (cd "$STAGE_DIR" && zip -qry "$ZIP_PATH" "$APP_NAME" "同事安装与使用说明.txt")
+  rm -rf "$STAGE_DIR"
+  echo "RELEASE ARCHIVE READY: $ZIP_PATH ($(du -sh "$ZIP_PATH" | awk '{print $1}'))"
+fi

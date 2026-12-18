@@ -52,6 +52,61 @@ def _match_lang_col(cell: str) -> str:
     return ""
 
 
+def _read_xlsx_stdlib(path: Path) -> List[List[str]]:
+    """Zero-dependency pure-stdlib .xlsx reader fallback (works on colleague Macs without openpyxl)."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with zipfile.ZipFile(path, "r") as zf:
+        shared: List[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in sroot.findall("s:si", ns):
+                shared.append("".join(si.itertext()))
+
+        sheet_name = "xl/worksheets/sheet1.xml"
+        if sheet_name not in zf.namelist():
+            sheets = sorted(n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+            if not sheets:
+                raise ValueError("XLSX 文件中未找到工作表")
+            sheet_name = sheets[0]
+
+        root = ET.fromstring(zf.read(sheet_name))
+        rows: List[List[str]] = []
+
+        def col_to_idx(ref: str) -> int:
+            letters = re.match(r"([A-Za-z]+)", ref or "")
+            if not letters:
+                return 0
+            idx = 0
+            for ch in letters.group(1).upper():
+                idx = idx * 26 + (ord(ch) - ord("A") + 1)
+            return idx - 1
+
+        for row_el in root.findall(".//s:sheetData/s:row", ns):
+            cells_map: Dict[int, str] = {}
+            max_c = 0
+            for c_el in row_el.findall("s:c", ns):
+                ci = col_to_idx(c_el.attrib.get("r", "A1"))
+                max_c = max(max_c, ci)
+                ctype = c_el.attrib.get("t", "")
+                val = ""
+                if ctype == "s":
+                    v_el = c_el.find("s:v", ns)
+                    if v_el is not None and v_el.text:
+                        idx = int(v_el.text)
+                        val = shared[idx] if 0 <= idx < len(shared) else ""
+                elif ctype == "inlineStr":
+                    val = "".join(c_el.itertext())
+                else:
+                    v_el = c_el.find("s:v", ns)
+                    val = (v_el.text or "") if v_el is not None else ""
+                cells_map[ci] = val
+            rows.append([cells_map.get(i, "") for i in range(max_c + 1)])
+        return rows
+
+
 def _read_rows(path: Path) -> List[List[str]]:
     ext = path.suffix.lower()
     if ext == ".csv":
@@ -63,14 +118,17 @@ def _read_rows(path: Path) -> List[List[str]]:
                 continue
         raise ValueError("无法解码 CSV 文件编码")
     elif ext in (".xlsx", ".xlsm"):
-        import openpyxl
+        try:
+            import openpyxl
 
-        wb = openpyxl.load_workbook(path, data_only=True)
-        ws = wb.active
-        rows = []
-        for row in ws.iter_rows(values_only=True):
-            rows.append(["" if c is None else str(c) for c in row])
-        return rows
+            wb = openpyxl.load_workbook(path, data_only=True)
+            ws = wb.active
+            rows = []
+            for row in ws.iter_rows(values_only=True):
+                rows.append(["" if c is None else str(c) for c in row])
+            return rows
+        except ImportError:
+            return _read_xlsx_stdlib(path)
     else:
         raise ValueError(f"不支持的字幕表格式: {ext}（仅支持 .csv / .xlsx）")
 
