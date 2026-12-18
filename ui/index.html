@@ -229,6 +229,7 @@
           <div class="export-dock-actions">
             <div class="action-info">
               <span id="action-summary">请先在「素材输入」载入 3 个素材文件</span>
+              <span id="action-confirm-hint" class="confirm-hint hidden"></span>
               <span id="action-risk-hint" class="risk-hint hidden"></span>
             </div>
             <div class="action-buttons">
@@ -266,7 +267,8 @@
                 <span>仅看预警</span>
               </label>
               <button id="btn-export-csv" class="btn btn-ghost btn-sm">导出字幕表</button>
-              <button id="btn-confirm-review" class="btn btn-primary btn-sm">校对完成 → 去交付导出</button>
+              <button id="btn-confirm-version" class="btn btn-confirm-ver btn-sm" title="确认当前画幅与语种版本校对无误，并自动跳转到下一个待确认版本">✓ 确认当前版本</button>
+              <button id="btn-confirm-review" class="btn btn-primary btn-sm" disabled>校对完成 (0/10)</button>
             </div>
           </div>
 

@@ -24,6 +24,7 @@ const state = {
   reviewRatio: "16:9",
   reviewSubId: null,
   reviewShotId: null,
+  confirmedVersions: new Set(),
   selectedShotIds: new Set(),
   lastShotAnchorId: null,
   suppressNextShotClick: false,
@@ -180,6 +181,7 @@ function persistUiState() {
         verticalWatermark: state.verticalWatermark,
         verticalEnding: state.verticalEnding,
         selectedPresetIds: Array.from(state.selectedPresetIds),
+        confirmedVersions: Array.from(state.confirmedVersions),
       });
       if (res && res.saved_at) markAutoSaved(res.saved_at);
     } catch (_) {}
@@ -266,17 +268,27 @@ async function loadProject(forceFresh = false) {
   btn.disabled = true;
   btn.textContent = "解析中...";
   try {
+    const prevSig = state.project
+      ? `${state.project.video?.path || ""}|${state.project.timeline?.path || ""}|${state.project.table?.path || ""}`
+      : "";
     const { project, undo } = await api("/api/project/load", { ...state.inputs, force_fresh: forceFresh });
+    const nextSig = `${project.video?.path || ""}|${project.timeline?.path || ""}|${project.table?.path || ""}`;
     state.project = project;
+    if (forceFresh || prevSig !== nextSig) {
+      state.confirmedVersions = new Set();
+    }
     state.reviewSubId = project.subtitles[0]?.id || null;
     state.reviewShotId = project.shots[0]?.id || null;
     state.previewTs = project.subtitles[0] ? (project.subtitles[0].start + 0.6) : 5.0;
     syncModePresetSelection(project);
+    clampReviewLangToRatio();
     updateUndoButtons(undo);
     renderProjectSummary();
     renderPresetMatrix();
+    updateConfirmationUI();
     updateActionBar();
     markAutoSaved();
+    persistUiState();
     const modeNote = project.project_mode === "vertical_native"
       ? `（原生竖版 ${project.video.width}×${project.video.height} 直出模式）`
       : "";
@@ -297,6 +309,130 @@ async function loadProject(forceFresh = false) {
 
 function isNativeVerticalProject(p = state.project) {
   return Boolean(p && p.project_mode === "vertical_native");
+}
+
+function getVisibleLangsForRatio(ratio, p = state.project) {
+  if (isNativeVerticalProject(p)) {
+    return LANGS;
+  }
+  if (ratio === "3:4") return ["CN", "US"];
+  if (ratio === "9:16") return ["US"];
+  return LANGS;
+}
+
+function getRequiredReviewVersions(p = state.project) {
+  if (!p) return [];
+  if (isNativeVerticalProject(p)) {
+    const r = p.native_ratio || "9:16";
+    return LANGS.map((lang) => ({ key: `${r}:${lang}`, ratio: r, lang, label: `${r} ${lang}` }));
+  }
+  const items = [];
+  for (const ratio of ["16:9", "3:4", "9:16"]) {
+    for (const lang of getVisibleLangsForRatio(ratio, p)) {
+      items.push({ key: `${ratio}:${lang}`, ratio, lang, label: `${ratio} ${lang}` });
+    }
+  }
+  return items;
+}
+
+function getReviewConfirmStatus(p = state.project) {
+  const required = getRequiredReviewVersions(p);
+  const validKeys = new Set(required.map((x) => x.key));
+  let confirmedCount = 0;
+  let nextUnconfirmed = null;
+  for (const item of required) {
+    if (state.confirmedVersions.has(item.key)) {
+      confirmedCount++;
+    } else if (!nextUnconfirmed) {
+      nextUnconfirmed = item;
+    }
+  }
+  // Prune any stale keys from another mode/project
+  for (const k of Array.from(state.confirmedVersions)) {
+    if (!validKeys.has(k)) state.confirmedVersions.delete(k);
+  }
+  const total = required.length;
+  return {
+    required,
+    total,
+    confirmedCount,
+    allConfirmed: total > 0 && confirmedCount === total,
+    nextUnconfirmed,
+  };
+}
+
+function clampReviewLangToRatio() {
+  const allowed = getVisibleLangsForRatio(state.reviewRatio);
+  if (!allowed.includes(state.reviewLang)) {
+    state.reviewLang = allowed[0] || "US";
+  }
+}
+
+function jumpToReviewVersion(ratio, lang) {
+  state.reviewRatio = ratio;
+  state.reviewLang = lang;
+  clampReviewLangToRatio();
+  $$("#preview-ratio-tabs .seg-btn").forEach((x) => x.classList.toggle("active", x.dataset.ratio === state.reviewRatio));
+  switchView("review");
+  renderReviewStage();
+  requestPreview(true);
+  persistUiState();
+}
+
+function updateConfirmationUI() {
+  const status = getReviewConfirmStatus();
+  const curKey = `${state.reviewRatio}:${state.reviewLang}`;
+  const curConfirmed = state.confirmedVersions.has(curKey);
+  const curLabel = `${state.reviewRatio} ${state.reviewLang}`;
+
+  // 1. Update per-version confirm toggle button
+  const verBtn = $("#btn-confirm-version");
+  if (verBtn) {
+    verBtn.disabled = !state.project;
+    verBtn.classList.toggle("confirmed", curConfirmed);
+    if (!state.project) {
+      verBtn.textContent = "✓ 确认当前版本";
+    } else if (curConfirmed) {
+      verBtn.textContent = `✓ 已确认 (${curLabel})`;
+      verBtn.title = "当前版本已确认，点击可取消确认状态";
+    } else {
+      const hasMoreAfter = status.total - status.confirmedCount > 1;
+      verBtn.textContent = hasMoreAfter ? `✓ 确认 ${curLabel} 并下一项` : `✓ 确认最后一项 (${curLabel})`;
+      verBtn.title = "确认当前画幅与语种版本已校对无误";
+    }
+  }
+
+  // 2. Update "Review Done -> Export" gate button
+  const doneBtn = $("#btn-confirm-review");
+  if (doneBtn) {
+    doneBtn.disabled = !state.project || !status.allConfirmed;
+    if (!state.project) {
+      doneBtn.textContent = "校对完成 → 去交付导出";
+    } else if (status.allConfirmed) {
+      doneBtn.textContent = `✓ 全部已确认 (${status.total}/${status.total}) → 去交付导出`;
+      doneBtn.title = "所有版本均已人工确认，点击前往交付与渲染";
+    } else {
+      doneBtn.textContent = `需确认全部版本 (${status.confirmedCount}/${status.total})`;
+      doneBtn.title = `还有 ${status.total - status.confirmedCount} 个版本未确认，请逐一确认后再导出`;
+    }
+  }
+
+  // 3. Update ratio switcher tab progress counters (landscape mode)
+  const ratioLabels = {
+    "16:9": "16:9 横屏",
+    "3:4": "3:4 竖屏",
+    "9:16": "9:16 TikTok",
+  };
+  $$("#preview-ratio-tabs .seg-btn").forEach((btn) => {
+    const r = btn.dataset.ratio;
+    const langs = getVisibleLangsForRatio(r);
+    const done = langs.filter((lg) => state.confirmedVersions.has(`${r}:${lg}`)).length;
+    const isComplete = langs.length > 0 && done === langs.length;
+    const progHtml = state.project
+      ? `<span class="seg-prog ${isComplete ? "done" : ""}">${isComplete ? "✓" : `${done}/${langs.length}`}</span>`
+      : "";
+    btn.innerHTML = `${ratioLabels[r] || r}${progHtml}`;
+  });
 }
 
 function getActiveModePresets() {
@@ -484,17 +620,40 @@ function updateActionBar() {
   const total = getActiveModePresets().length;
   const n = state.selectedPresetIds.size;
   const hasProj = Boolean(state.project);
+  const confirmStatus = getReviewConfirmStatus();
   const badge = $("#matrix-selected-badge");
   if (badge) {
     badge.textContent = `已选 ${n}/${total}`;
     badge.classList.toggle("muted", n === 0);
   }
   updateOutputDirDisplay();
-  $("#btn-start-render").disabled = !hasProj || n === 0;
+
+  const renderBtn = $("#btn-start-render");
+  const confirmHint = $("#action-confirm-hint");
   if (!hasProj) {
+    renderBtn.disabled = true;
+    renderBtn.textContent = "▶ 一键批量生成所选版本";
     $("#action-summary").textContent = "请先在「素材输入」拖入 3 个素材文件并解析";
-  } else {
+    if (confirmHint) confirmHint.classList.add("hidden");
+  } else if (!confirmStatus.allConfirmed) {
+    const remaining = confirmStatus.total - confirmStatus.confirmedCount;
+    renderBtn.disabled = true;
+    renderBtn.textContent = `🔒 需先确认全部版本 (${confirmStatus.confirmedCount}/${confirmStatus.total})`;
     $("#action-summary").textContent = `已选 ${n}/${total} 个交付版本`;
+    if (confirmHint) {
+      const nxt = confirmStatus.nextUnconfirmed;
+      confirmHint.textContent = `⚠ 尚有 ${remaining} 个版本未校对确认（点击前往：${nxt ? nxt.label : "人工校对台"}）`;
+      confirmHint.classList.remove("hidden", "ok");
+    }
+  } else {
+    renderBtn.disabled = n === 0;
+    renderBtn.textContent = "▶ 一键批量生成所选版本";
+    $("#action-summary").textContent = `已选 ${n}/${total} 个交付版本`;
+    if (confirmHint) {
+      confirmHint.textContent = `✓ 全部 ${confirmStatus.total} 个版本已校对确认`;
+      confirmHint.classList.remove("hidden");
+      confirmHint.classList.add("ok");
+    }
   }
 }
 
@@ -502,6 +661,13 @@ function updateActionBar() {
 async function startRenderJob() {
   const ids = Array.from(state.selectedPresetIds);
   if (!ids.length || !state.project) return;
+  const confirmStatus = getReviewConfirmStatus();
+  if (!confirmStatus.allConfirmed) {
+    const nxt = confirmStatus.nextUnconfirmed;
+    showToast(`请先在人工校对台确认全部 ${confirmStatus.total} 个版本（当前已完成 ${confirmStatus.confirmedCount}/${confirmStatus.total}）`, 3600);
+    if (nxt) jumpToReviewVersion(nxt.ratio, nxt.lang);
+    return;
+  }
   const baseName = $("#input-base-name").value.trim() || state.project.base_name;
 
   try {
@@ -689,16 +855,20 @@ function renderReviewStage() {
   $("#review-empty").classList.add("hidden");
   $("#review-body").classList.remove("hidden");
 
-  // 1. Language tabs with risk radar dots
+  // 1. Language tabs filtered by active ratio (3:4 -> CN/US only; 9:16 -> US only; 16:9 / native vertical -> all 7)
+  clampReviewLangToRatio();
+  const visibleLangs = getVisibleLangsForRatio(state.reviewRatio);
   const tabsEl = $("#review-lang-tabs");
   tabsEl.innerHTML = "";
-  for (const lg of LANGS) {
+  for (const lg of visibleLangs) {
     const cnt = p.risk.summary.per_lang[lg] || { safe: 0, warn: 0, error: 0 };
     const level = cnt.error > 0 ? "error" : (cnt.warn > 0 ? "warn" : "safe");
     const alerts = cnt.error + cnt.warn;
+    const isConfirmed = state.confirmedVersions.has(`${state.reviewRatio}:${lg}`);
     const btn = document.createElement("button");
-    btn.className = `lang-tab ${state.reviewLang === lg ? "active" : ""}`;
-    btn.innerHTML = `<span class="dot ${level}"></span><span>${lg}</span>${alerts ? `<span>(${alerts})</span>` : ""}`;
+    btn.className = `lang-tab ${state.reviewLang === lg ? "active" : ""} ${isConfirmed ? "confirmed" : ""}`;
+    const checkHtml = isConfirmed ? `<span class="ver-check" title="该版本已确认">✓</span>` : "";
+    btn.innerHTML = `<span class="dot ${level}"></span><span>${lg}</span>${alerts ? `<span>(${alerts})</span>` : ""}${checkHtml}`;
     btn.onclick = () => {
       state.reviewLang = lg;
       renderReviewStage();
@@ -707,6 +877,8 @@ function renderReviewStage() {
     };
     tabsEl.appendChild(btn);
   }
+  updateConfirmationUI();
+  updateActionBar();
 
   // 2. Subtitle items list
   const listEl = $("#review-sub-list");
@@ -1502,18 +1674,21 @@ function bindEvents() {
     state.inputs = { video: "", timeline: "", table: "" };
     state.reviewSubId = null;
     state.reviewShotId = null;
+    state.confirmedVersions = new Set();
     $("#project-pill").classList.add("hidden");
     $("#autosave-pill").classList.add("hidden");
     $("#project-meta-bar").classList.add("hidden");
     $("#btn-clear-project").classList.add("hidden");
     $("#nav-review-badge").classList.add("hidden");
     $("#action-risk-hint").classList.add("hidden");
+    if ($("#action-confirm-hint")) $("#action-confirm-hint").classList.add("hidden");
     if ($("#meta-risk-pill")) $("#meta-risk-pill").classList.add("hidden");
     $("#input-base-name").value = "";
     $("#btn-parse-project").textContent = "解析并加载";
     syncModePresetSelection(null);
     renderPresetMatrix();
     updateInputSlotsUI();
+    updateConfirmationUI();
     updateActionBar();
     showToast("已清空当前会话（历史项目草稿仍安全保留）");
   };
@@ -1534,6 +1709,14 @@ function bindEvents() {
   };
   $("#action-risk-hint").onclick = jumpToReviewWarnings;
   if ($("#meta-risk-pill")) $("#meta-risk-pill").onclick = jumpToReviewWarnings;
+  if ($("#action-confirm-hint")) {
+    $("#action-confirm-hint").onclick = () => {
+      const st = getReviewConfirmStatus();
+      if (!st.allConfirmed && st.nextUnconfirmed) {
+        jumpToReviewVersion(st.nextUnconfirmed.ratio, st.nextUnconfirmed.lang);
+      }
+    };
+  }
 
   // Collapsible card headers in Delivery & Render view
   const bindCollapse = (toggleSel, cardSel) => {
@@ -1667,7 +1850,44 @@ function bindEvents() {
     state.onlyWarnings = ev.target.checked;
     renderReviewStage();
   };
-  $("#btn-confirm-review").onclick = () => switchView("queue");
+  $("#btn-confirm-version").onclick = () => {
+    if (!state.project) return;
+    clampReviewLangToRatio();
+    const curKey = `${state.reviewRatio}:${state.reviewLang}`;
+    const curLabel = `${state.reviewRatio} ${state.reviewLang}`;
+    if (state.confirmedVersions.has(curKey)) {
+      state.confirmedVersions.delete(curKey);
+      renderReviewStage();
+      persistUiState();
+      showToast(`已取消 ${curLabel} 的确认状态`, 2000);
+      return;
+    }
+    state.confirmedVersions.add(curKey);
+    const st = getReviewConfirmStatus();
+    if (st.allConfirmed) {
+      renderReviewStage();
+      persistUiState();
+      showToast(`🎉 全部 ${st.total} 个版本已确认完成！现在可点击「去交付导出」开始渲染`, 3600);
+    } else if (st.nextUnconfirmed) {
+      const nxt = st.nextUnconfirmed;
+      state.reviewRatio = nxt.ratio;
+      state.reviewLang = nxt.lang;
+      $$("#preview-ratio-tabs .seg-btn").forEach((x) => x.classList.toggle("active", x.dataset.ratio === state.reviewRatio));
+      renderReviewStage();
+      requestPreview(true);
+      persistUiState();
+      showToast(`✓ 已确认 ${curLabel}（${st.confirmedCount}/${st.total}），已切换至：${nxt.label}`, 2400);
+    }
+  };
+  $("#btn-confirm-review").onclick = () => {
+    const st = getReviewConfirmStatus();
+    if (!st.allConfirmed) {
+      showToast(`还有 ${st.total - st.confirmedCount} 个版本未确认，请全部确认后再导出`, 3000);
+      if (st.nextUnconfirmed) jumpToReviewVersion(st.nextUnconfirmed.ratio, st.nextUnconfirmed.lang);
+      return;
+    }
+    switchView("queue");
+  };
   $("#btn-export-csv").onclick = async () => {
     const res = await api("/api/project/export-csv", {});
     showToast(`已导出校对后字幕表：${basename(res.path)}`);
@@ -1742,6 +1962,7 @@ function bindEvents() {
   $$("#preview-ratio-tabs .seg-btn").forEach((b) => {
     b.onclick = () => {
       state.reviewRatio = b.dataset.ratio;
+      clampReviewLangToRatio();
       $$("#preview-ratio-tabs .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
       // Re-render editor controls so sliders & snap highlight immediately reflect this ratio's independent layout
       renderReviewStage();
@@ -2157,6 +2378,9 @@ async function bootstrap() {
       state.verticalEnding = ui.verticalEnding;
       $("#chk-vert-ending").checked = state.verticalEnding;
     }
+    if (Array.isArray(ui.confirmedVersions)) {
+      state.confirmedVersions = new Set(ui.confirmedVersions.map(String));
+    }
 
     updateOutputDirDisplay();
     if (state.sampleDetected.video && state.sampleDetected.timeline && state.sampleDetected.table) {
@@ -2170,6 +2394,7 @@ async function bootstrap() {
         table: state.project.table?.path || "",
       };
       syncModePresetSelection(state.project);
+      clampReviewLangToRatio();
       state.reviewSubId = ui.reviewSubId || state.project.subtitles[0]?.id || null;
       state.reviewShotId = ui.reviewShotId || state.project.shots[0]?.id || null;
       state.previewTs = ui.previewTs != null ? Number(ui.previewTs) : (state.project.subtitles[0]?.start + 0.6 || 5.0);
@@ -2179,6 +2404,8 @@ async function bootstrap() {
     renderLibraryView();
     updateInputSlotsUI();
     updateUndoButtons(data.undo);
+    updateConfirmationUI();
+    updateActionBar();
     if (state.project) {
       renderProjectSummary();
       markAutoSaved(data.last_saved_at);

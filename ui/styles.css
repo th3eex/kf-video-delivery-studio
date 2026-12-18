@@ -826,6 +826,22 @@ input:focus, textarea:focus, select:focus {
   color: var(--warn);
   cursor: pointer;
 }
+.confirm-hint {
+  padding: 3px 10px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--err-soft);
+  color: var(--err);
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.confirm-hint:hover { opacity: 0.85; }
+.confirm-hint.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+  cursor: default;
+}
 
 /* REVIEW STAGE */
 .empty-state {
@@ -867,9 +883,22 @@ input:focus, textarea:focus, select:focus {
   align-items: center;
   gap: 6px;
 }
+.lang-tab.confirmed {
+  border-color: rgba(50, 215, 75, 0.45);
+  background: var(--ok-soft);
+}
 .lang-tab.active {
   background: var(--accent);
   border-color: var(--accent);
+  color: #fff;
+}
+.ver-check {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ok);
+  margin-left: 1px;
+}
+.lang-tab.active .ver-check {
   color: #fff;
 }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
@@ -878,7 +907,47 @@ input:focus, textarea:focus, select:focus {
 .dot.error { background: var(--err); }
 .lang-tab.active .dot { background: #fff; }
 
-.review-filters { display: flex; align-items: center; gap: 10px; }
+.review-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.btn-confirm-ver {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border: 1px solid rgba(50, 215, 75, 0.45);
+}
+.btn-confirm-ver:hover:not(:disabled) {
+  background: var(--ok);
+  color: #fff;
+  border-color: var(--ok);
+}
+.btn-confirm-ver.confirmed {
+  background: var(--ok);
+  color: #fff;
+  border-color: var(--ok);
+}
+.btn-confirm-ver.confirmed:hover:not(:disabled) {
+  opacity: 0.88;
+}
+.seg-prog {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(128, 128, 138, 0.22);
+  color: var(--text-2);
+}
+.seg-btn.active .seg-prog {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+.seg-prog.done {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.seg-btn.active .seg-prog.done {
+  background: var(--ok);
+  color: #fff;
+}
 .toggle-chip {
   display: inline-flex;
   align-items: center;
