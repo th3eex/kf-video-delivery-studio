@@ -125,6 +125,13 @@ def collect_diagnostics() -> Dict[str, Any]:
     exiftool_bin = find_binary("exiftool")
     text_bin = find_binary("text-renderer", [str(PROJECT_ROOT / "bin" / "text-renderer")])
 
+    ffmpeg_info = _cmd_version(ffmpeg_bin, ["-version"])
+    ffprobe_info = _cmd_version(ffprobe_bin, ["-version"])
+    if ffmpeg_info["ok"] and str(PROJECT_ROOT / "bin") in ffmpeg_bin:
+        ffmpeg_info["detail"] = f"[内置独立引擎] {ffmpeg_info['detail']}"
+    if ffprobe_info["ok"] and str(PROJECT_ROOT / "bin") in ffprobe_bin:
+        ffprobe_info["detail"] = f"[内置独立引擎] {ffprobe_info['detail']}"
+
     text_ok = os.path.isfile(text_bin) and os.access(text_bin, os.X_OK)
     return {
         "version_info": load_version_info(),
@@ -137,8 +144,8 @@ def collect_diagnostics() -> Dict[str, Any]:
             "current_log_file": LOGGER.current_log_path(),
         },
         "checks": [
-            {"name": "FFmpeg 渲染引擎", **_cmd_version(ffmpeg_bin, ["-version"]), "hint": "缺少时运行: brew install ffmpeg"},
-            {"name": "FFprobe 媒体探测", **_cmd_version(ffprobe_bin, ["-version"]), "hint": "随 FFmpeg 一同安装"},
+            {"name": "FFmpeg 渲染引擎", **ffmpeg_info, "hint": "已内置于全量版 .app（无需 Homebrew）"},
+            {"name": "FFprobe 媒体探测", **ffprobe_info, "hint": "已内置于全量版 .app（无需 Homebrew）"},
             {"name": "CoreText 矢量字幕引擎", "ok": text_ok, "path": text_bin, "detail": "已内置就绪" if text_ok else "缺失原生 text-renderer", "hint": "内置于应用程序包中"},
             {"name": "ExifTool 元数据写入", **_cmd_version(exiftool_bin, ["-ver"]), "hint": "可选（未安装时自动启用内置纯 Python XMP 写入）"},
         ],

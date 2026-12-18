@@ -49,7 +49,17 @@ rm -rf "$EMBED_DIR"
 mkdir -p "$EMBED_DIR/bin"
 cp -R "$PROJECT_ROOT/engine" "$EMBED_DIR/engine"
 cp -R "$PROJECT_ROOT/ui" "$EMBED_DIR/ui"
-cp "$PROJECT_ROOT/bin/text-renderer" "$EMBED_DIR/bin/text-renderer"
+cp -X "$PROJECT_ROOT/bin/text-renderer" "$EMBED_DIR/bin/text-renderer"
+if [[ -x "$PROJECT_ROOT/bin/ffmpeg" ]]; then
+  echo "      Bundling standalone static arm64 ffmpeg inside .app (zero Homebrew required)..."
+  cp -X "$PROJECT_ROOT/bin/ffmpeg" "$EMBED_DIR/bin/ffmpeg"
+  chmod 755 "$EMBED_DIR/bin/ffmpeg"
+fi
+if [[ -x "$PROJECT_ROOT/bin/ffprobe" ]]; then
+  echo "      Bundling standalone static arm64 ffprobe inside .app (zero Homebrew required)..."
+  cp -X "$PROJECT_ROOT/bin/ffprobe" "$EMBED_DIR/bin/ffprobe"
+  chmod 755 "$EMBED_DIR/bin/ffprobe"
+fi
 cp "$PROJECT_ROOT/VERSION.json" "$EMBED_DIR/VERSION.json"
 cp "$PROJECT_ROOT/CHANGELOG.md" "$EMBED_DIR/CHANGELOG.md"
 # Clean any __pycache__ inside the embedded bundle
@@ -125,12 +135,11 @@ K&F Video Delivery Studio — 团队安装说明
      xattr -cr "/Applications/K&F Video Delivery Studio.app"
      然后直接双击打开即可。
 
-二、环境检查（打开软件后看左下角「⌘ 运行日志」）
-1. FFmpeg（必需）：如状态栏显示 FFmpeg 未安装，打开「终端」执行：
-   brew install ffmpeg
-2. 字体（推荐）：确保本机已安装团队标准字体（思源黑体 Source Han Sans CN、Montserrat、Noto Sans JP）。
-3. 品牌角标与片尾：本全量包已完整内置 K&F 全套中英文角标、片尾及 AI 标识，开箱即用，无需手动配置。
-   成品默认输出到桌面「K&F交付输出」文件夹（可在左下角「⚙ 偏好设置」修改）。
+二、开箱即用说明（无需安装 Homebrew / FFmpeg）
+1. FFmpeg & FFprobe（已内置）：本全量包已完整内置独立静态版 FFmpeg 9.1 与 FFprobe（支持 Apple Silicon 硬件加速），同事电脑无需安装 Homebrew 或配置任何命令行依赖，双击即用。
+2. 品牌角标与片尾（已内置）：已内置 K&F 全套中英文角标、片尾及 AI 标识，成品默认输出到桌面「K&F交付输出」文件夹（可在左下角「⚙ 偏好设置」修改）。
+3. 字体（推荐）：建议本机安装团队标准字体（思源黑体 Source Han Sans CN、Montserrat、Noto Sans JP），以获得与 FCP 一致的字幕视觉效果。
+4. 在线自动更新：以后有新版本时，点软件左下角版本号 /「检查更新」即可一键升级（自动保留内置 FFmpeg 与品牌素材）。
 
 三、反馈与排查
 如遇任何报错，点左下角「⌘ 运行日志」→「复制诊断日志」，直接发给维护人即可快速定位。

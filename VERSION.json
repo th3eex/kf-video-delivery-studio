@@ -1,10 +1,18 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.3",
-  "build": "20261218.5",
+  "version": "1.1.4",
+  "build": "20261218.6",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.4",
+      "date": "2026-12-18",
+      "highlights": [
+        "全量分享包内置独立静态版 Apple Silicon FFmpeg 9.1 与 FFprobe（零 Homebrew 依赖，开箱即用，完整支持硬件加速）",
+        "升级在线更新引擎：增量热更新自动保留内置 FFmpeg、FFprobe 与品牌素材，避免重复下载大体积引擎"
+      ]
+    },
     {
       "version": "1.1.3",
       "date": "2026-12-18",

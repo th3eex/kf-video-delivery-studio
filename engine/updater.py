@@ -304,11 +304,20 @@ def download_and_install_update(
         full_app = next((p for p in extract_dir.rglob("*.app") if (p / "Contents" / "Info.plist").is_file()), None)
 
         if full_app and app_bundle:
-            # Preserve colleague's existing bundled brand_assets if the new full app doesn't include them
-            old_brand = app_bundle / "Contents" / "Resources" / "kf-delivery-studio" / "brand_assets"
-            new_brand = full_app / "Contents" / "Resources" / "kf-delivery-studio" / "brand_assets"
+            # Preserve colleague's existing bundled brand_assets & standalone ffmpeg/ffprobe if absent in new app
+            old_res = app_bundle / "Contents" / "Resources" / "kf-delivery-studio"
+            new_res = full_app / "Contents" / "Resources" / "kf-delivery-studio"
+            old_brand = old_res / "brand_assets"
+            new_brand = new_res / "brand_assets"
             if old_brand.exists() and not new_brand.exists():
                 shutil.copytree(old_brand, new_brand)
+            for tool_name in ("ffmpeg", "ffprobe"):
+                old_tool = old_res / "bin" / tool_name
+                new_tool = new_res / "bin" / tool_name
+                if old_tool.is_file() and not new_tool.exists():
+                    new_tool.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(old_tool, new_tool)
+                    os.chmod(new_tool, 0o755)
 
             backup_bundle = app_bundle.with_name(app_bundle.name + ".old_backup")
             if backup_bundle.exists():
@@ -334,16 +343,21 @@ def download_and_install_update(
 
             for tgt in targets:
                 tgt.mkdir(parents=True, exist_ok=True)
-                for sub_dir in ("engine", "ui", "bin"):
+                for sub_dir in ("engine", "ui"):
                     if (inc_code / sub_dir).is_dir():
                         _copy_tree_replace(inc_code / sub_dir, tgt / sub_dir)
+                # Merge `bin/` files individually so bundled standalone `ffmpeg` & `ffprobe` are ALWAYS preserved!
+                if (inc_code / "bin").is_dir():
+                    tgt_bin = tgt / "bin"
+                    tgt_bin.mkdir(parents=True, exist_ok=True)
+                    for item in (inc_code / "bin").iterdir():
+                        if item.is_file():
+                            dst_item = tgt_bin / item.name
+                            shutil.copy2(item, dst_item)
+                            os.chmod(dst_item, 0o755)
                 for fn in ("VERSION.json", "CHANGELOG.md"):
                     if (inc_code / fn).is_file():
                         shutil.copy2(inc_code / fn, tgt / fn)
-                # Ensure text-renderer stays executable
-                tr = tgt / "bin" / "text-renderer"
-                if tr.is_file():
-                    os.chmod(tr, 0o755)
 
             # Also update native host binary / Info.plist / AppIcon if bundled in the incremental zip
             if app_bundle:
