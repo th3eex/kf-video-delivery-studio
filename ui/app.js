@@ -24,6 +24,9 @@ const state = {
   reviewRatio: "16:9",
   reviewSubId: null,
   reviewShotId: null,
+  selectedShotIds: new Set(),
+  lastShotAnchorId: null,
+  suppressNextShotClick: false,
   syncLayoutAllLangs: true,
   onlyWarnings: false,
   activeView: "workspace",
@@ -679,7 +682,22 @@ function renderReviewStage() {
 function syncActiveShotToTs(ts) {
   if (!state.project) return;
   const hit = state.project.shots.find((s) => ts >= s.start && ts <= s.end);
-  if (hit) state.reviewShotId = hit.id;
+  if (hit) {
+    state.reviewShotId = hit.id;
+    if (state.selectedShotIds.size <= 1) {
+      state.selectedShotIds = new Set([hit.id]);
+      state.lastShotAnchorId = hit.id;
+    }
+  }
+}
+
+function getSelectedShotIds() {
+  const shots = state.project?.shots || [];
+  const validIds = new Set(shots.map((s) => s.id));
+  const cleaned = Array.from(state.selectedShotIds).filter((id) => validIds.has(id));
+  if (cleaned.length) return cleaned;
+  if (state.reviewShotId && validIds.has(state.reviewShotId)) return [state.reviewShotId];
+  return shots[0] ? [shots[0].id] : [];
 }
 
 function renderShotPanel() {
@@ -693,31 +711,49 @@ function renderShotPanel() {
   if (!activeShot) return;
   state.reviewShotId = activeShot.id;
 
-  const titleEl = $(".shot-panel-title");
-  if (titleEl) titleEl.textContent = `按 FCPXML 镜头分段构图（共 ${shots.length} 个镜头 · 3:4 与 9:16 同步）`;
+  // Keep selectedShotIds valid; always at least activeShot selected
+  const validSet = new Set(shots.map((s) => s.id));
+  state.selectedShotIds = new Set(Array.from(state.selectedShotIds).filter((id) => validSet.has(id)));
+  if (!state.selectedShotIds.size) state.selectedShotIds.add(activeShot.id);
+  const selCount = state.selectedShotIds.size;
+  const isMulti = selCount > 1;
 
-  // Update mode buttons
+  const titleEl = $(".shot-panel-title");
+  if (titleEl) {
+    const selHtml = isMulti ? `<span class="shot-sel-pill">已选 ${selCount} 个 · 批量操作</span>` : "";
+    titleEl.innerHTML = `按 FCPXML 镜头分段构图（共 ${shots.length} 个镜头 · 3:4 与 9:16 同步）${selHtml}`;
+  }
+  const allBtn = $("#btn-select-all-shots");
+  if (allBtn) {
+    allBtn.textContent = selCount >= shots.length && shots.length > 1 ? "取消全选" : "全选镜头";
+  }
+
+  // Update mode buttons (highlight when all selected shots share the same mode)
+  const selectedShots = shots.filter((s) => state.selectedShotIds.has(s.id));
+  const allSameMode = selectedShots.length > 0 && selectedShots.every((s) => s.mode === selectedShots[0].mode);
+  const displayMode = allSameMode ? selectedShots[0].mode : (isMulti ? "" : activeShot.mode);
   $$("#active-shot-controls .mode-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.mode === activeShot.mode);
+    b.classList.toggle("active", b.dataset.mode === displayMode);
   });
 
   // Update shot slider (offset_x for crop, scale for custom_scale, hidden for fit_blur & lr_to_tb)
   const sliderRow = $("#shot-slider-row");
   const slider = $("#rng-shot-val");
+  const targetPrefix = isMulti ? `已选 ${selCount} 个镜头 ` : `镜头 #${activeShot.index} `;
   if (activeShot.mode === "crop") {
     sliderRow.classList.remove("hidden");
     slider.min = "-1";
     slider.max = "1";
     slider.step = "0.05";
     slider.value = activeShot.offset_x;
-    $("#shot-slider-label").innerHTML = `镜头 #${activeShot.index} 水平焦点偏移（左←中→右）：<span id="lbl-shot-val" class="resettable-val" title="双击归零 (0%)">${Math.round(activeShot.offset_x * 100)}%</span>`;
+    $("#shot-slider-label").innerHTML = `${targetPrefix}水平焦点偏移（左←中→右）：<span id="lbl-shot-val" class="resettable-val" title="双击归零 (0%)">${Math.round(activeShot.offset_x * 100)}%</span>`;
   } else if (activeShot.mode === "custom_scale") {
     sliderRow.classList.remove("hidden");
     slider.min = "0.55";
     slider.max = "1.0";
     slider.step = "0.03";
     slider.value = activeShot.scale;
-    $("#shot-slider-label").innerHTML = `镜头 #${activeShot.index} 画面缩放比例：<span id="lbl-shot-val" class="resettable-val" title="双击恢复默认 (100%)">${Math.round(activeShot.scale * 100)}%</span>`;
+    $("#shot-slider-label").innerHTML = `${targetPrefix}画面缩放比例：<span id="lbl-shot-val" class="resettable-val" title="双击恢复默认 (100%)">${Math.round(activeShot.scale * 100)}%</span>`;
   } else {
     sliderRow.classList.add("hidden");
   }
@@ -726,16 +762,44 @@ function renderShotPanel() {
   const strip = $("#shot-filmstrip");
   strip.innerHTML = "";
   for (const sh of shots) {
+    const isSel = state.selectedShotIds.has(sh.id);
+    const isAct = sh.id === activeShot.id;
     const card = document.createElement("div");
-    card.className = `shot-card ${sh.id === activeShot.id ? "active" : ""}`;
+    card.className = `shot-card${isSel ? " selected" : ""}${isAct ? " active" : ""}`;
+    card.dataset.shotId = sh.id;
     card.innerHTML = `
-      <img class="shot-thumb" src="${sh.thumb_url}" alt="${sh.name}" />
+      <span class="shot-check">✓</span>
+      <img class="shot-thumb" draggable="false" src="${sh.thumb_url}" alt="${escapeHtml(sh.name)}" />
       <div class="shot-card-meta">
         <div class="shot-card-time">#${sh.index} · ${sh.start.toFixed(1)}-${sh.end.toFixed(1)}s</div>
         <div class="shot-card-mode">${MODE_LABELS[sh.mode] || sh.mode}</div>
       </div>
     `;
-    card.onclick = () => {
+    card.onclick = (ev) => {
+      if (state.suppressNextShotClick) {
+        state.suppressNextShotClick = false;
+        return;
+      }
+      if (ev.shiftKey && state.lastShotAnchorId) {
+        const aIdx = shots.findIndex((x) => x.id === state.lastShotAnchorId);
+        const bIdx = shots.findIndex((x) => x.id === sh.id);
+        if (aIdx >= 0 && bIdx >= 0) {
+          const lo = Math.min(aIdx, bIdx);
+          const hi = Math.max(aIdx, bIdx);
+          if (!(ev.metaKey || ev.ctrlKey)) state.selectedShotIds.clear();
+          for (let i = lo; i <= hi; i++) state.selectedShotIds.add(shots[i].id);
+        }
+      } else if (ev.metaKey || ev.ctrlKey) {
+        if (state.selectedShotIds.has(sh.id)) {
+          if (state.selectedShotIds.size > 1) state.selectedShotIds.delete(sh.id);
+        } else {
+          state.selectedShotIds.add(sh.id);
+        }
+        state.lastShotAnchorId = sh.id;
+      } else {
+        state.selectedShotIds = new Set([sh.id]);
+        state.lastShotAnchorId = sh.id;
+      }
       state.reviewShotId = sh.id;
       state.previewTs = (sh.start + sh.end) / 2.0;
       $("#rng-timeline").value = state.previewTs.toFixed(1);
@@ -1351,12 +1415,44 @@ function bindEvents() {
   // Review controls
   $("#btn-undo").onclick = performUndo;
   $("#btn-redo").onclick = performRedo;
+  window.__handleSelectAll = () => {
+    const tag = (document.activeElement?.tagName || "").toLowerCase();
+    const isEditingText = tag === "textarea" || tag === "input";
+    const isVert = state.reviewRatio === "3:4" || state.reviewRatio === "9:16";
+    if (state.activeView === "review" && !isEditingText && isVert && state.project?.shots?.length) {
+      state.selectedShotIds = new Set(state.project.shots.map((s) => s.id));
+      renderShotPanel();
+      showToast(`已全选全部 ${state.selectedShotIds.size} 个镜头，点击上方显示模式即可批量应用`, 2400);
+      return true;
+    }
+    return false;
+  };
+
   window.addEventListener("keydown", (e) => {
     if (state.activeView !== "review") return;
-    if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
     const tag = (document.activeElement?.tagName || "").toLowerCase();
+    const isEditingText = tag === "textarea" || tag === "input";
+    const isVert = state.reviewRatio === "3:4" || state.reviewRatio === "9:16";
+
+    // Cmd+A / Ctrl+A: select all shots in 3:4 / 9:16 vertical reframe panel (when not typing in a text field)
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !isEditingText && isVert && state.project?.shots?.length) {
+      e.preventDefault();
+      state.selectedShotIds = new Set(state.project.shots.map((s) => s.id));
+      renderShotPanel();
+      showToast(`已全选全部 ${state.selectedShotIds.size} 个镜头，点击上方显示模式即可批量应用`, 2400);
+      return;
+    }
+
+    // Esc: collapse multi-selection back to single active shot
+    if (e.key === "Escape" && !isEditingText && isVert && state.selectedShotIds.size > 1) {
+      state.selectedShotIds = new Set(state.reviewShotId ? [state.reviewShotId] : []);
+      renderShotPanel();
+      return;
+    }
+
+    if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
     // Inside text input/textarea, allow native text Undo unless user holds Shift or input is empty after accidental clear
-    if (tag === "textarea" || tag === "input") {
+    if (isEditingText) {
       if (tag === "textarea" && $("#editor-text").value === "" && !e.shiftKey) {
         e.preventDefault();
         performUndo();
@@ -1484,12 +1580,14 @@ function bindEvents() {
   $("#btn-prev-sub").onclick = () => stepSubtitle(-1);
   $("#btn-next-sub").onclick = () => stepSubtitle(1);
 
-  // Per-shot mode buttons
+  // Per-shot mode buttons (supports batch applying to all selected shots!)
   $$("#active-shot-controls .mode-btn").forEach((b) => {
     b.onclick = async () => {
-      if (!state.project || !state.reviewShotId) return;
+      if (!state.project) return;
+      const targetIds = getSelectedShotIds();
+      if (!targetIds.length) return;
       const { shots, saved_at, undo } = await api("/api/project/update-shot", {
-        shot_id: state.reviewShotId,
+        shot_ids: targetIds,
         mode: b.dataset.mode,
       });
       state.project.shots = shots;
@@ -1497,22 +1595,129 @@ function bindEvents() {
       updateUndoButtons(undo);
       renderShotPanel();
       requestPreview(true);
+      if (targetIds.length > 1) {
+        showToast(`已将 ${targetIds.length} 个镜头批量设为「${MODE_LABELS[b.dataset.mode] || b.dataset.mode}」`, 2200);
+      }
     };
   });
+
+  $("#btn-select-all-shots").onclick = () => {
+    const shots = state.project?.shots || [];
+    if (!shots.length) return;
+    if (state.selectedShotIds.size >= shots.length && shots.length > 1) {
+      state.selectedShotIds = new Set([state.reviewShotId || shots[0].id]);
+      renderShotPanel();
+      showToast("已退回单选当前镜头", 1600);
+    } else {
+      state.selectedShotIds = new Set(shots.map((s) => s.id));
+      renderShotPanel();
+      showToast(`已全选全部 ${shots.length} 个镜头，点击上方显示模式即可批量应用`, 2400);
+    }
+  };
+
+  // Mouse drag marquee (rubber-band) multi-select inside #shot-filmstrip
+  (() => {
+    const strip = $("#shot-filmstrip");
+    if (!strip) return;
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+    let additive = false;
+    let baseSelection = new Set();
+    let boxEl = null;
+
+    const onMove = (ev) => {
+      if (!dragging) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 6) return;
+      if (!moved) {
+        moved = true;
+        boxEl = document.createElement("div");
+        boxEl.className = "shot-marquee-box";
+        document.body.appendChild(boxEl);
+      }
+      const left = Math.min(startX, ev.clientX);
+      const top = Math.min(startY, ev.clientY);
+      const width = Math.abs(dx);
+      const height = Math.abs(dy);
+      boxEl.style.left = `${left}px`;
+      boxEl.style.top = `${top}px`;
+      boxEl.style.width = `${width}px`;
+      boxEl.style.height = `${height}px`;
+
+      const nextSel = additive ? new Set(baseSelection) : new Set();
+      strip.querySelectorAll(".shot-card").forEach((card) => {
+        const r = card.getBoundingClientRect();
+        const hit = !(r.right < left || r.left > left + width || r.bottom < top || r.top > top + height);
+        const sid = card.dataset.shotId;
+        if (hit && sid) nextSel.add(sid);
+        card.classList.toggle("selected", sid ? nextSel.has(sid) : false);
+      });
+      state.selectedShotIds = nextSel;
+    };
+
+    const onUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      if (boxEl) {
+        boxEl.remove();
+        boxEl = null;
+      }
+      if (moved) {
+        state.suppressNextShotClick = true;
+        setTimeout(() => { state.suppressNextShotClick = false; }, 60);
+        if (state.selectedShotIds.size) {
+          const firstSel = Array.from(state.selectedShotIds)[0];
+          if (!state.selectedShotIds.has(state.reviewShotId)) {
+            state.reviewShotId = firstSel;
+            const sh = state.project?.shots?.find((s) => s.id === firstSel);
+            if (sh) {
+              state.previewTs = (sh.start + sh.end) / 2.0;
+              $("#rng-timeline").value = state.previewTs.toFixed(1);
+              requestPreview(true);
+            }
+          }
+          renderShotPanel();
+          if (state.selectedShotIds.size > 1) {
+            showToast(`已框选 ${state.selectedShotIds.size} 个镜头，点击上方显示模式可批量应用`, 2200);
+          }
+        } else {
+          renderShotPanel();
+        }
+      }
+    };
+
+    strip.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0 || !state.project?.shots?.length) return;
+      dragging = true;
+      moved = false;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      additive = Boolean(ev.metaKey || ev.ctrlKey || ev.shiftKey);
+      baseSelection = new Set(state.selectedShotIds);
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  })();
 
   let shotDebounce = null;
   $("#rng-shot-val").addEventListener("input", (ev) => {
     if (!state.project || !state.reviewShotId) return;
     const sh = state.project.shots.find((s) => s.id === state.reviewShotId);
     if (!sh) return;
+    const targetIds = getSelectedShotIds();
     const v = parseFloat(ev.target.value);
     const lbl = $("#lbl-shot-val");
     if (lbl) lbl.textContent = `${Math.round(v * 100)}%`;
     clearTimeout(shotDebounce);
     shotDebounce = setTimeout(async () => {
       const body = sh.mode === "custom_scale"
-        ? { shot_id: sh.id, scale: v }
-        : { shot_id: sh.id, offset_x: v };
+        ? { shot_ids: targetIds, scale: v }
+        : { shot_ids: targetIds, offset_x: v };
       const { shots, saved_at, undo } = await api("/api/project/update-shot", body);
       state.project.shots = shots;
       if (saved_at) markAutoSaved(saved_at);
@@ -1524,19 +1729,21 @@ function bindEvents() {
     if (!state.project || !state.reviewShotId) return;
     const sh = state.project.shots.find((s) => s.id === state.reviewShotId);
     if (!sh) return;
+    const targetIds = getSelectedShotIds();
     clearTimeout(shotDebounce);
     const isScale = sh.mode === "custom_scale";
     const defVal = isScale ? 1.0 : 0.0;
     $("#rng-shot-val").value = String(defVal);
     const lbl = $("#lbl-shot-val");
     if (lbl) lbl.textContent = `${Math.round(defVal * 100)}%`;
-    const body = isScale ? { shot_id: sh.id, scale: defVal } : { shot_id: sh.id, offset_x: defVal };
+    const body = isScale ? { shot_ids: targetIds, scale: defVal } : { shot_ids: targetIds, offset_x: defVal };
     const { shots, saved_at, undo } = await api("/api/project/update-shot", body);
     state.project.shots = shots;
     if (saved_at) markAutoSaved(saved_at);
     updateUndoButtons(undo);
     requestPreview(true);
-    showToast(isScale ? "自由缩放已恢复默认 (100%)" : "水平焦点偏移已归零 (0%)", 1800);
+    const prefix = targetIds.length > 1 ? `已将 ${targetIds.length} 个镜头的` : "";
+    showToast(isScale ? `${prefix}自由缩放恢复默认 (100%)` : `${prefix}水平焦点偏移归零 (0%)`, 1800);
   };
   $("#rng-shot-val").addEventListener("dblclick", resetShotSlider);
   $("#shot-slider-label").addEventListener("dblclick", resetShotSlider);

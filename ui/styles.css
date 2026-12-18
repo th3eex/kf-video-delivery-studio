@@ -1028,15 +1028,69 @@ input:focus, textarea:focus, select:focus {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
   gap: 8px;
-  padding-top: 2px;
+  padding: 4px 2px 2px;
+  user-select: none;
+  -webkit-user-select: none;
+  position: relative;
 }
 .shot-card {
+  position: relative;
   border-radius: 8px;
   border: 1.5px solid var(--border);
   background: var(--card-subtle);
   overflow: hidden;
   cursor: pointer;
-  transition: border-color 0.12s, transform 0.1s;
+  transition: border-color 0.12s, transform 0.1s, box-shadow 0.12s;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.shot-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px rgba(242, 109, 33, 0.25);
+}
+.shot-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px rgba(242, 109, 33, 0.45);
+}
+.shot-check {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 800;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+.shot-card.selected .shot-check {
+  display: flex;
+}
+.shot-sel-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+.shot-marquee-box {
+  position: fixed;
+  border: 1.5px solid var(--accent);
+  background: rgba(242, 109, 33, 0.18);
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 150;
 }
 .shot-card:hover { border-color: var(--border-strong); }
 .shot-card.active {

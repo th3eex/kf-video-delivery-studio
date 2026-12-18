@@ -156,10 +156,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
         editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: "全选", action: #selector(handleSelectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
 
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc func handleSelectAll(_ sender: Any?) {
+        webView?.evaluateJavaScript("window.__handleSelectAll ? window.__handleSelectAll() : false") { handled, _ in
+            if (handled as? Bool) != true {
+                NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: sender)
+            }
+        }
     }
 
     func setupWindow() {

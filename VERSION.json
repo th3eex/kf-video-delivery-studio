@@ -1,10 +1,18 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.12",
-  "build": "20261218.14",
+  "version": "1.1.13",
+  "build": "20261218.15",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.13",
+      "date": "2026-12-18",
+      "highlights": [
+        "竖屏镜头分段构图全面支持多选与批量操作：支持 Cmd+A 全选、鼠标拖拽框选、Cmd+点击加减选、Shift+点击连选与快捷「全选镜头」按钮",
+        "选中多个镜头后点击「满屏裁切 / 完整+模糊底 / 左右→上下分屏 / 自由缩放」或微调/双击重置滑条，一键批量生效并支持单步 Cmd+Z 整批撤销"
+      ]
+    },
     {
       "version": "1.1.12",
       "date": "2026-12-18",

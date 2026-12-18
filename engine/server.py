@@ -873,17 +873,38 @@ class StudioHandler(BaseHTTPRequestHandler):
                     proj = STATE.current_project
                     if not proj:
                         raise ValueError("尚未加载项目")
-                    STATE.push_undo("调整竖屏镜头构图")
-                    shot_id = body.get("shot_id")
+                    raw_ids = body.get("shot_ids")
+                    if isinstance(raw_ids, list) and raw_ids:
+                        target_ids = {str(x) for x in raw_ids}
+                    elif body.get("shot_id"):
+                        target_ids = {str(body["shot_id"])}
+                    else:
+                        target_ids = set()
+                    if not target_ids:
+                        raise ValueError("未指定目标镜头")
+                    mode_lbl_map = {
+                        "crop": "满屏裁切",
+                        "fit_blur": "完整+模糊底",
+                        "lr_to_tb": "左右→上下分屏",
+                        "custom_scale": "自由缩放",
+                    }
+                    if len(target_ids) > 1:
+                        if "mode" in body:
+                            ml = mode_lbl_map.get(body["mode"], body["mode"])
+                            undo_lbl = f"批量设置 {len(target_ids)} 个镜头为「{ml}」"
+                        else:
+                            undo_lbl = f"批量微调 {len(target_ids)} 个镜头构图"
+                    else:
+                        undo_lbl = "调整竖屏镜头构图"
+                    STATE.push_undo(undo_lbl)
                     for sh in proj["shots"]:
-                        if sh["id"] == shot_id:
+                        if sh["id"] in target_ids:
                             if "mode" in body:
                                 sh["mode"] = body["mode"]
                             if "offset_x" in body:
                                 sh["offset_x"] = max(-1.0, min(1.0, float(body["offset_x"])))
                             if "scale" in body:
                                 sh["scale"] = max(0.55, min(1.0, float(body["scale"])))
-                            break
                     saved_at = STATE.persist_session()
                     self._send_json({"shots": proj["shots"], "saved_at": saved_at, "undo": STATE.undo_meta()})
                 return
