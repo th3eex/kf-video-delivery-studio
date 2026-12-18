@@ -100,7 +100,7 @@
             <div class="input-slot" data-slot="video">
               <div class="slot-icon">🎬</div>
               <div class="slot-body">
-                <div class="slot-title">4K 16:9 无字幕母版</div>
+                <div class="slot-title">无字幕母版视频（横版 / 竖版自动识别）</div>
                 <div id="slot-video-val" class="slot-path">点击选择或拖入 .mp4 / .mov</div>
               </div>
               <span id="slot-video-tag" class="slot-tag">待选择</span>
@@ -136,14 +136,24 @@
           </div>
         </div>
 
-        <!-- Step 2: 12-Version Delivery Matrix -->
+        <!-- Step 2: Delivery Matrix (12-Version Landscape OR 7-Language Native Vertical) -->
         <div class="card">
           <div class="card-head">
             <div>
-              <div class="card-title">② 12 版本交付矩阵</div>
-              <div class="card-desc">默认全选 12 套标准版本；7 国 4K 严格 &lt; 100MB，自动按语系/画幅匹配角标、片尾及 AI 标识</div>
+              <div id="matrix-card-title" class="card-title">② 12 版本交付矩阵</div>
+              <div id="matrix-card-desc" class="card-desc">默认全选 12 套标准版本；7 国 4K 严格 &lt; 100MB（自动拉满 100MB 内最高画质），自动按语系/画幅匹配角标、片尾及 AI 标识</div>
             </div>
             <div class="card-actions">
+              <div id="vertical-global-toggles" class="card-actions hidden">
+                <label class="toggle-chip sm" title="一键控制全部 7 国竖版是否叠加对应比例角标">
+                  <input type="checkbox" id="chk-vert-watermark" checked />
+                  <span>含角标</span>
+                </label>
+                <label class="toggle-chip sm" title="一键控制全部 7 国竖版是否叠加对应比例片尾 LOGO">
+                  <input type="checkbox" id="chk-vert-ending" checked />
+                  <span>含片尾</span>
+                </label>
+              </div>
               <button id="btn-select-all" class="btn btn-ghost btn-sm">全选</button>
               <button id="btn-select-none" class="btn btn-ghost btn-sm">清空</button>
             </div>
@@ -298,6 +308,7 @@
                   <button class="seg-btn" data-ratio="3:4">3:4 竖屏</button>
                   <button class="seg-btn" data-ratio="9:16">9:16 TikTok</button>
                 </div>
+                <span id="native-ratio-pill" class="status-pill hidden">原生竖版直出</span>
                 <div class="preview-meta">
                   <label class="toggle-chip sm" title="显示字幕边距与社媒界面（如 TikTok 右侧/底部按钮）安全参考线，避免字幕被平台 UI 遮挡">
                     <input type="checkbox" id="chk-safe-guides" />
@@ -357,8 +368,8 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <div class="card-title">品牌资产四槽位（一次绑定，永久复用）</div>
-              <div class="card-desc">全画幅透明角标 PNG 与透明通道片尾 MOV；系统自动按 16:9 中文 / 16:9 海外 / 3:4 中英文精准匹配</div>
+              <div class="card-title">品牌资产槽位（一次绑定，永久复用）</div>
+              <div class="card-desc">全画幅透明角标 PNG 与透明通道片尾 MOV；系统自动按 16:9 / 3:4 / 9:16 与中文/海外精准匹配</div>
             </div>
             <div class="card-actions">
               <button id="btn-reset-library" class="btn btn-ghost btn-sm">恢复自动发现默认</button>

@@ -246,6 +246,7 @@ def _render_subtitle_pngs(
     out_dir: str,
     measurer: Optional[TextMeasurer] = None,
     shots: Optional[List[Dict[str, Any]]] = None,
+    native_vertical: bool = False,
 ) -> List[Dict[str, Any]]:
     """Batch-render all enabled subtitle overlays for a specific (lang, canvas) into transparent PNGs via CoreText."""
     measurer = measurer or TextMeasurer()
@@ -275,7 +276,8 @@ def _render_subtitle_pngs(
             override=ov,
             concurrent_count=int(sub.get("concurrent_count", 1)),
             concurrent_slot=int(sub.get("concurrent_slot", 0)),
-            shot_mode=_shot_mode_at(shots, mid_ts),
+            shot_mode=("crop" if native_vertical else _shot_mode_at(shots, mid_ts)),
+            native_vertical=native_vertical,
         )
         if not lay["text"]:
             continue
@@ -343,6 +345,7 @@ def render_preview_frame(
     h = int(preset["height"])
     ratio = preset["ratio"]
     lang = preset["lang"]
+    native_pass = bool(preset.get("native_passthrough"))
 
     # Scale preview canvas to max 960px on long side for sub-300ms responsiveness while keeping exact aspect ratio
     preview_scale = min(1.0, 960.0 / max(w, h))
@@ -394,6 +397,7 @@ def render_preview_frame(
                 fonts=settings.get("fonts", {}),
                 out_dir=tmp_dir,
                 shots=shots,
+                native_vertical=native_pass,
             )
             if rendered:
                 sub_rendered = rendered
@@ -406,7 +410,7 @@ def render_preview_frame(
         # Input 0: main video frame (or pure black if timestamp >= video_duration during ending)
         if timestamp < video_duration:
             inputs.extend(["-ss", f"{max(0.0, timestamp):.3f}", "-i", video_path])
-            if ratio == "16:9":
+            if ratio == "16:9" or native_pass:
                 filter_parts.append(f"[0:v]scale={pw}:{ph}:flags=lanczos,setsar=1,format=rgba[{cur}]")
             else:
                 filter_parts.append(
@@ -542,15 +546,26 @@ def render_preview_frame(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def _compute_target_bitrate_kbps(preset: Dict[str, Any], total_duration: float, audio_kbps: int = 160) -> int:
-    sweet = int(preset.get("sweet_spot_kbps", 18500))
+def _compute_target_bitrate_kbps(preset: Dict[str, Any], total_duration: float, audio_kbps: int = 192) -> int:
+    """Compute highest visual-quality video bitrate strictly under max_size_mb (both decimal MB & MiB)."""
+    w = int(preset.get("width", 3840) or 3840)
+    h = int(preset.get("height", 2160) or 2160)
+    pixels = w * h
+    if pixels >= 6_500_000:      # 4K (3840x2160 / 2160x3840)
+        quality_cap = 55000
+    elif pixels >= 2_500_000:    # 2K / 3:4 (1500x2000)
+        quality_cap = 40000
+    else:                        # 1080P (1920x1080 / 1080x1920)
+        quality_cap = 28000
+
     max_mb = preset.get("max_size_mb")
     if not max_mb:
-        return sweet
-    # Reserve 5% for container overhead & VBR variance so file stays strictly under max_size_mb
-    budget_total = (float(max_mb) * 8192.0 * 0.945) / max(1.0, total_duration)
+        return quality_cap
+    # Target 95.0% of decimal MB (1 MB = 1,000,000 bytes = 8,000 kb) so output is strictly < 100 MB
+    # on BOTH macOS Finder / Amazon Seller Central AND binary MiB while maximizing bitrate!
+    budget_total = (float(max_mb) * 8000.0 * 0.950) / max(1.0, total_duration)
     budget_video = max(1200.0, budget_total - audio_kbps)
-    return int(min(sweet, budget_video))
+    return int(min(quality_cap, budget_video))
 
 
 def render_preset_video(
@@ -575,6 +590,9 @@ def render_preset_video(
     h = int(preset["height"])
     ratio = preset["ratio"]
     lang = preset["lang"]
+    native_pass = bool(preset.get("native_passthrough"))
+    src_w = int(video_info.get("width", w) or w)
+    src_h = int(video_info.get("height", h) or h)
     fps = float(video_info.get("fps", 25.0)) or 25.0
     src_dur = float(video_info["duration"])
     has_audio = bool(video_info.get("has_audio", True))
@@ -651,6 +669,7 @@ def render_preset_video(
                 fonts=settings.get("fonts", {}),
                 out_dir=tmp_dir,
                 shots=shots,
+                native_vertical=native_pass,
             )
 
         # Build FFmpeg inputs & filter_complex
@@ -659,7 +678,13 @@ def render_preset_video(
         in_idx = 1
 
         # 1. Scale / Per-shot vertical reframing (Iron Rule: ALWAYS crop/scale before overlays!)
-        if ratio == "16:9":
+        if native_pass:
+            # Native vertical passthrough: zero reframing, zero unnecessary rescaling when resolution matches!
+            if src_w == w and src_h == h:
+                fparts.append(f"[0:v]fps={fps},setsar=1,format=yuv420p[v_base]")
+            else:
+                fparts.append(f"[0:v]fps={fps},scale={w}:{h}:flags=lanczos,setsar=1,format=yuv420p[v_base]")
+        elif ratio == "16:9":
             fparts.append(f"[0:v]fps={fps},scale={w}:{h}:flags=lanczos,setsar=1,format=yuv420p[v_base]")
         else:
             # Build clean continuous shot segments covering [0, src_dur]
@@ -890,8 +915,9 @@ def render_preset_video(
 
         filter_graph_str = ";".join(fparts)
 
-        target_v_kbps = _compute_target_bitrate_kbps(preset, total_dur, audio_kbps=160)
+        target_v_kbps = _compute_target_bitrate_kbps(preset, total_dur, audio_kbps=192)
         use_hw = bool(settings.get("use_hw_accel", True))
+        gop_frames = max(24, int(round(fps * 2.0)))
 
         def run_encode(v_kbps: int, force_sw: bool = False, stage_label: str = "编码渲染中") -> Tuple[bool, str]:
             v_encoder_args: List[str]
@@ -899,9 +925,10 @@ def render_preset_video(
                 v_encoder_args = [
                     "-c:v", "h264_videotoolbox",
                     "-profile:v", "high",
+                    "-g", str(gop_frames),
                     "-b:v", f"{v_kbps}k",
-                    "-maxrate", f"{int(v_kbps * 1.15)}k",
-                    "-bufsize", f"{int(v_kbps * 2.0)}k",
+                    "-maxrate", f"{int(v_kbps * 1.12)}k",
+                    "-bufsize", f"{int(v_kbps * 1.6)}k",
                     "-allow_sw", "1",
                 ]
             else:
@@ -909,9 +936,10 @@ def render_preset_video(
                     "-c:v", "libx264",
                     "-preset", "medium",
                     "-profile:v", "high",
+                    "-g", str(gop_frames),
                     "-b:v", f"{v_kbps}k",
-                    "-maxrate", f"{int(v_kbps * 1.10)}k",
-                    "-bufsize", f"{int(v_kbps * 1.5)}k",
+                    "-maxrate", f"{int(v_kbps * 1.08)}k",
+                    "-bufsize", f"{int(v_kbps * 1.4)}k",
                 ]
 
             cmd = [
@@ -921,7 +949,7 @@ def render_preset_video(
                 "-map", "[v_final]",
             ]
             if has_audio:
-                cmd.extend(["-map", "[a_final]", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"])
+                cmd.extend(["-map", "[a_final]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"])
             cmd.extend([
                 *v_encoder_args,
                 "-pix_fmt", "yuv420p",
@@ -963,9 +991,10 @@ def render_preset_video(
 
         qa = probe_media(tmp_out)
         max_mb = preset.get("max_size_mb")
-        if max_mb and qa["size_mb"] >= float(max_mb):
-            # Re-encode tightly with libx264 scaled down by overshoot factor
-            scale_down = (float(max_mb) * 0.92) / max(qa["size_mb"], 0.1)
+        # Guard against BOTH decimal MB (macOS Finder / Amazon = 1,000,000 bytes) and binary MiB
+        max_bytes = int(float(max_mb) * 1_000_000) if max_mb else 0
+        if max_mb and qa["size_bytes"] >= max_bytes:
+            scale_down = (max_bytes * 0.94) / max(qa["size_bytes"], 1)
             tight_kbps = max(1000, int(target_v_kbps * scale_down))
             if progress_cb:
                 progress_cb(60.0, f"体积超 {max_mb}MB，自动精准降码率重压")

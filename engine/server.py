@@ -37,9 +37,11 @@ from .config import (
     THUMBS_DIR,
     WORKSPACE_ROOT,
     append_history,
+    build_native_vertical_presets,
     clear_session_cache,
     default_fonts,
     default_presets,
+    detect_vertical_ratio_bucket,
     discover_default_brand_assets,
     load_history,
     load_project_draft,
@@ -298,6 +300,15 @@ def load_project_bundle(video_path: str, timeline_path: str, table_path: str, fo
 
     aligned_subs, align_warnings = align_timeline_and_table(tl_info["subtitles"], tbl_info["entries"])
 
+    # Auto-detect native vertical master vs standard 16:9 landscape master
+    is_native_vertical = int(video_info.get("height", 0)) > int(video_info.get("width", 0))
+    project_mode = "vertical_native" if is_native_vertical else "landscape_12"
+    native_ratio = detect_vertical_ratio_bucket(video_info["width"], video_info["height"]) if is_native_vertical else "16:9"
+    vertical_presets = (
+        build_native_vertical_presets(video_info["width"], video_info["height"], watermark_enabled=True, ending_enabled=True)
+        if is_native_vertical else []
+    )
+
     # Clip shots cleanly to master video duration
     src_dur = video_info["duration"]
     shots = []
@@ -308,8 +319,8 @@ def load_project_bundle(video_path: str, timeline_path: str, table_path: str, fo
         sh_copy["end"] = round(min(src_dur, sh["end"]), 3)
         sh_copy["duration"] = round(max(0.05, sh_copy["end"] - sh_copy["start"]), 3)
         shots.append(sh_copy)
-    if len(shots) <= 1 and src_dur >= 4.0:
-        # FCPXML had only a single flattened video clip (or SRT mode): auto-detect visual scene cuts!
+    if (not is_native_vertical) and len(shots) <= 1 and src_dur >= 4.0:
+        # Landscape FCPXML had only a single flattened video clip (or SRT mode): auto-detect visual scene cuts!
         auto_shots = detect_scene_shots(video_path, src_dur, max_end=tl_info.get("ending_start"))
         if len(auto_shots) >= 2:
             LOGGER.info("Parser", f"FCPXML 仅含单个整段镜头，已自动通过画面转场检测切分为 {len(auto_shots)} 个镜头")
@@ -380,6 +391,9 @@ def load_project_bundle(video_path: str, timeline_path: str, table_path: str, fo
         "project_id": proj_id,
         "draft_key": draft_key,
         "draft_restored": draft_restored,
+        "project_mode": project_mode,
+        "native_ratio": native_ratio,
+        "vertical_presets": vertical_presets,
         "base_name": base_name,
         "sku": tbl_info.get("sku", ""),
         "product_summary": tbl_info.get("product_summary", ""),
@@ -423,14 +437,29 @@ def load_project_bundle(video_path: str, timeline_path: str, table_path: str, fo
     return project
 
 
-def start_batch_job(preset_ids: List[str], output_dir: Optional[str] = None, base_name: Optional[str] = None) -> Dict[str, Any]:
+def start_batch_job(
+    preset_ids: List[str],
+    output_dir: Optional[str] = None,
+    base_name: Optional[str] = None,
+    vertical_watermark: bool = True,
+    vertical_ending: bool = True,
+) -> Dict[str, Any]:
     with STATE.lock:
         proj = STATE.current_project
         if not proj:
             raise ValueError("尚未加载项目素材，请先拖入母版、FCPXML 与字幕表")
         settings = json.loads(json.dumps(STATE.settings))
 
-    selected = [p for p in settings["presets"] if p["id"] in preset_ids]
+    if proj.get("project_mode") == "vertical_native":
+        pool = build_native_vertical_presets(
+            proj["video"]["width"],
+            proj["video"]["height"],
+            watermark_enabled=bool(vertical_watermark),
+            ending_enabled=bool(vertical_ending),
+        )
+        selected = [p for p in pool if p["id"] in preset_ids]
+    else:
+        selected = [p for p in settings["presets"] if p["id"] in preset_ids]
     if not selected:
         raise ValueError("请至少勾选 1 个交付版本")
 
@@ -1074,28 +1103,40 @@ class StudioHandler(BaseHTTPRequestHandler):
                     snap = json.loads(json.dumps(proj))
 
                 preset_id = body.get("preset_id")
-                preset = next((x for x in settings["presets"] if x["id"] == preset_id), None)
-                if not preset:
-                    ratio = body.get("ratio", "16:9")
-                    lang = body.get("lang", "CN")
-                    # 1. Exact (ratio, lang) match
-                    preset = next(
-                        (x for x in settings["presets"] if x["ratio"] == ratio and x["lang"] == lang),
-                        None,
+                if snap.get("project_mode") == "vertical_native":
+                    v_wm = bool(body.get("watermark_enabled", True))
+                    v_end = bool(body.get("ending_enabled", True))
+                    v_pool = build_native_vertical_presets(
+                        snap["video"]["width"],
+                        snap["video"]["height"],
+                        watermark_enabled=v_wm,
+                        ending_enabled=v_end,
                     )
-                    # 2. Same ratio template (prefer US overseas asset slot for non-CN languages)
+                    lang = body.get("lang", "CN")
+                    preset = next((x for x in v_pool if x["id"] == preset_id or x["lang"] == lang), v_pool[0])
+                else:
+                    preset = next((x for x in settings["presets"] if x["id"] == preset_id), None)
                     if not preset:
-                        preferred_lang = "CN" if lang == "CN" else "US"
-                        ratio_tpl = next(
-                            (x for x in settings["presets"] if x["ratio"] == ratio and x["lang"] == preferred_lang),
-                            next((x for x in settings["presets"] if x["ratio"] == ratio), None),
+                        ratio = body.get("ratio", "16:9")
+                        lang = body.get("lang", "CN")
+                        # 1. Exact (ratio, lang) match
+                        preset = next(
+                            (x for x in settings["presets"] if x["ratio"] == ratio and x["lang"] == lang),
+                            None,
                         )
-                        if ratio_tpl:
-                            preset = dict(ratio_tpl)
-                            preset["lang"] = lang
-                        else:
-                            preset = dict(settings["presets"][0])
-                            preset["lang"] = lang
+                        # 2. Same ratio template (prefer US overseas asset slot for non-CN languages)
+                        if not preset:
+                            preferred_lang = "CN" if lang == "CN" else "US"
+                            ratio_tpl = next(
+                                (x for x in settings["presets"] if x["ratio"] == ratio and x["lang"] == preferred_lang),
+                                next((x for x in settings["presets"] if x["ratio"] == ratio), None),
+                            )
+                            if ratio_tpl:
+                                preset = dict(ratio_tpl)
+                                preset["lang"] = lang
+                            else:
+                                preset = dict(settings["presets"][0])
+                                preset["lang"] = lang
 
                 ts = float(body.get("timestamp", 10.0))
                 out_jpg = str(CACHE_DIR / f"preview_{uuid.uuid4().hex[:8]}.jpg")
@@ -1122,6 +1163,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     preset_ids=body.get("preset_ids", []),
                     output_dir=body.get("output_dir"),
                     base_name=body.get("base_name"),
+                    vertical_watermark=bool(body.get("vertical_watermark", True)),
+                    vertical_ending=bool(body.get("vertical_ending", True)),
                 )
                 self._send_json({"job": job})
                 return

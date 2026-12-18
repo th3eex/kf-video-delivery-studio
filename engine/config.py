@@ -108,6 +108,16 @@ def discover_default_brand_assets() -> Dict[str, Any]:
                 "watermark": pick("K&F 英文版本/1500X2000 US版本/K&F 1500x2000 角标 US.png"),
                 "ending": pick("K&F 英文版本/1500X2000 US版本/K&F 1500x2000 片尾 US.mov"),
             },
+            "cn_9x16": {
+                "label": "9:16 中文专属 (原生竖版)",
+                "watermark": pick("K&F 中文版本/1080x1920 CN版本/K&F 1080x1920 角标CN.png"),
+                "ending": pick("K&F 中文版本/1080x1920 CN版本/K&F 1080x1920 片尾 CN.mov"),
+            },
+            "en_9x16": {
+                "label": "9:16 海外通用 (原生竖版)",
+                "watermark": pick("K&F 英文版本/1080x1920 US版本/K&F 1080x1920 角标 US.png"),
+                "ending": pick("K&F 英文版本/1080x1920 US版本/K&F 1080x1920 片尾 US.mov"),
+            },
         },
         "ai_badges": {
             "16:9": pick("AI-标识/US 16比9-AI标识.png"),
@@ -353,6 +363,58 @@ def default_presets() -> List[Dict[str, Any]]:
             "filename_pattern": "{base}(US)9比16_tiktok.mp4",
         },
     ]
+
+
+def detect_vertical_ratio_bucket(width: int, height: int) -> str:
+    """Classify a native vertical video as `3:4` or `9:16` based on aspect ratio."""
+    if height <= 0:
+        return "9:16"
+    ar = width / float(height)
+    return "3:4" if abs(ar - 0.75) <= 0.085 else "9:16"
+
+
+def build_native_vertical_presets(
+    width: int,
+    height: int,
+    watermark_enabled: bool = True,
+    ending_enabled: bool = True,
+) -> List[Dict[str, Any]]:
+    """Build the 7-language native vertical passthrough matrix matching the imported video's exact resolution."""
+    ratio = detect_vertical_ratio_bucket(width, height)
+    cn_slot = "cn_3x4" if ratio == "3:4" else "cn_9x16"
+    intl_slot = "en_3x4" if ratio == "3:4" else "en_9x16"
+    lang_defs = [
+        ("CN", "中文竖版", cn_slot),
+        ("US", "英语竖版", intl_slot),
+        ("DE", "德语竖版", intl_slot),
+        ("JP", "日语竖版", intl_slot),
+        ("ES", "西语竖版", intl_slot),
+        ("IT", "意语竖版", intl_slot),
+        ("FR", "法语竖版", intl_slot),
+    ]
+    presets: List[Dict[str, Any]] = []
+    for code, label, slot in lang_defs:
+        presets.append({
+            "id": f"vert_{code.lower()}",
+            "code": code,
+            "name": f"{code} {label}",
+            "category": "native_vertical",
+            "enabled": True,
+            "width": int(width),
+            "height": int(height),
+            "ratio": ratio,
+            "lang": code,
+            "native_passthrough": True,
+            "subtitle_enabled": True,
+            "brand_slot": slot,
+            "watermark_enabled": bool(watermark_enabled),
+            "ending_enabled": bool(ending_enabled),
+            "ai_badge_enabled": True,
+            "max_size_mb": 100,
+            "sweet_spot_kbps": 45000,
+            "filename_pattern": f"{{base}}({code}).mp4",
+        })
+    return presets
 
 
 def default_fonts() -> Dict[str, Dict[str, Any]]:

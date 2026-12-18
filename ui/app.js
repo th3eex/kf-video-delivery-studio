@@ -28,6 +28,8 @@ const state = {
   lastShotAnchorId: null,
   suppressNextShotClick: false,
   syncLayoutAllLangs: true,
+  verticalWatermark: true,
+  verticalEnding: true,
   onlyWarnings: false,
   activeView: "workspace",
   previewTs: 10.0,
@@ -175,6 +177,8 @@ function persistUiState() {
         reviewShotId: state.reviewShotId,
         previewTs: state.previewTs,
         syncLayoutAllLangs: state.syncLayoutAllLangs,
+        verticalWatermark: state.verticalWatermark,
+        verticalEnding: state.verticalEnding,
         selectedPresetIds: Array.from(state.selectedPresetIds),
       });
       if (res && res.saved_at) markAutoSaved(res.saved_at);
@@ -267,16 +271,21 @@ async function loadProject(forceFresh = false) {
     state.reviewSubId = project.subtitles[0]?.id || null;
     state.reviewShotId = project.shots[0]?.id || null;
     state.previewTs = project.subtitles[0] ? (project.subtitles[0].start + 0.6) : 5.0;
+    syncModePresetSelection(project);
     updateUndoButtons(undo);
     renderProjectSummary();
+    renderPresetMatrix();
     updateActionBar();
     markAutoSaved();
+    const modeNote = project.project_mode === "vertical_native"
+      ? `（原生竖版 ${project.video.width}×${project.video.height} 直出模式）`
+      : "";
     if (forceFresh) {
-      showToast(`已从源文件全新重新解析（${project.subtitles.length} 条字幕 · 已清除旧误改缓存）`, 3600);
+      showToast(`已从源文件全新重新解析${modeNote}（${project.subtitles.length} 条字幕 · 已清除旧误改缓存）`, 3600);
     } else if (project.draft_restored) {
-      showToast(`已自动恢复该项目的历史校对草稿（${project.subtitles.length} 条字幕 · ${project.shots.length} 个镜头）`, 3600);
+      showToast(`已自动恢复该项目的历史校对草稿${modeNote}（${project.subtitles.length} 条字幕 · ${project.shots.length} 个镜头）`, 3600);
     } else {
-      showToast(`解析完成：${project.subtitles.length} 条字幕 · ${project.shots.length} 个镜头`);
+      showToast(`解析完成${modeNote}：${project.subtitles.length} 条字幕 · ${project.shots.length} 个镜头`);
     }
   } catch (e) {
     showToast("解析失败: " + e.message, 4000);
@@ -286,11 +295,46 @@ async function loadProject(forceFresh = false) {
   }
 }
 
+function isNativeVerticalProject(p = state.project) {
+  return Boolean(p && p.project_mode === "vertical_native");
+}
+
+function getActiveModePresets() {
+  if (isNativeVerticalProject()) {
+    const raw = state.project.vertical_presets || [];
+    return raw.map((p) => ({
+      ...p,
+      watermark_enabled: state.verticalWatermark,
+      ending_enabled: state.verticalEnding,
+    }));
+  }
+  return state.settings?.presets || [];
+}
+
+function syncModePresetSelection(project) {
+  const isVert = isNativeVerticalProject(project);
+  const pool = isVert ? (project.vertical_presets || []) : (state.settings?.presets || []);
+  const validIds = new Set(pool.map((p) => p.id));
+  const kept = Array.from(state.selectedPresetIds).filter((id) => validIds.has(id));
+  if (!kept.length) {
+    state.selectedPresetIds = new Set(pool.filter((p) => p.enabled !== false).map((p) => p.id));
+  } else {
+    state.selectedPresetIds = new Set(kept);
+  }
+  if (isVert) {
+    state.reviewRatio = project.native_ratio || "9:16";
+  } else if (state.reviewRatio !== "16:9" && state.reviewRatio !== "3:4" && state.reviewRatio !== "9:16") {
+    state.reviewRatio = "16:9";
+  }
+}
+
 function renderProjectSummary() {
   const p = state.project;
   if (!p) return;
 
-  $("#project-pill").textContent = `${p.video.width}×${p.video.height} · ${p.video.fps}fps · ${p.video.duration}s`;
+  const isVert = isNativeVerticalProject(p);
+  const modeTag = isVert ? ` · 原生竖版 (${p.native_ratio || "9:16"})` : "";
+  $("#project-pill").textContent = `${p.video.width}×${p.video.height} · ${p.video.fps}fps · ${p.video.duration}s${modeTag}`;
   $("#project-pill").classList.remove("hidden");
   $("#btn-clear-project").classList.remove("hidden");
   $("#btn-parse-project").textContent = "重新解析";
@@ -335,15 +379,39 @@ function renderProjectSummary() {
   }
 }
 
-/* 12-Version Preset Matrix */
+/* Delivery Preset Matrix (12-Version Landscape OR 7-Language Native Vertical) */
 function renderPresetMatrix() {
-  const presets = state.settings.presets || [];
-  const groups = [
-    { key: "4k_multilang", title: "A. 多语言 4K 标准交付版（7 个 · 严格 < 100MB）" },
-    { key: "b2b", title: "B. B2B 商务版（2 个 · 1080P 英语）" },
-    { key: "vertical_3x4", title: "C. 3:4 竖屏社媒版（2 个 · 1500×2000）" },
-    { key: "vertical_9x16", title: "D. 9:16 竖屏纯净版（1 个 · 无角标无片尾）" },
-  ];
+  const isVert = isNativeVerticalProject();
+  const presets = getActiveModePresets();
+  const titleEl = $("#matrix-card-title");
+  const descEl = $("#matrix-card-desc");
+  const vertToggles = $("#vertical-global-toggles");
+
+  if (vertToggles) vertToggles.classList.toggle("hidden", !isVert);
+  if (isVert) {
+    const w = state.project.video.width;
+    const h = state.project.video.height;
+    const r = state.project.native_ratio || "9:16";
+    if (titleEl) titleEl.textContent = `② 原生竖版 7 国交付矩阵（${w}×${h} 原画幅直出）`;
+    if (descEl) descEl.textContent = `分辨率与导入竖版母版 100% 一致（${r} 资产自动匹配），严格 < 100MB 自动拉满最高画质；右侧开关一键控制角标与片尾`;
+  } else {
+    if (titleEl) titleEl.textContent = "② 12 版本交付矩阵";
+    if (descEl) descEl.textContent = "默认全选 12 套标准版本；7 国 4K 严格 < 100MB（自动拉满 100MB 内最高画质），自动按语系/画幅匹配角标、片尾及 AI 标识";
+  }
+
+  const groups = isVert
+    ? [
+        {
+          key: "native_vertical",
+          title: `A. 原生竖版多语言交付（7 国 · ${state.project.video.width}×${state.project.video.height} · < 100MB 最高画质）`,
+        },
+      ]
+    : [
+        { key: "4k_multilang", title: "A. 多语言 4K 标准交付版（7 个 · 严格 < 100MB 最高画质）" },
+        { key: "b2b", title: "B. B2B 商务版（2 个 · 1080P 英语）" },
+        { key: "vertical_3x4", title: "C. 3:4 竖屏社媒版（2 个 · 1500×2000）" },
+        { key: "vertical_9x16", title: "D. 9:16 竖屏纯净版（1 个 · 无角标无片尾）" },
+      ];
   const wrap = $("#preset-groups-container");
   wrap.innerHTML = "";
 
@@ -407,6 +475,8 @@ async function startRenderJob() {
       preset_ids: ids,
       base_name: baseName,
       output_dir: state.settings.output_root,
+      vertical_watermark: state.verticalWatermark,
+      vertical_ending: state.verticalEnding,
     });
     state.activeJobId = job.job_id;
     state.jobStartedAt = Date.now();
@@ -702,7 +772,17 @@ function getSelectedShotIds() {
 
 function renderShotPanel() {
   const panel = $("#shot-reframe-panel");
-  const isVert = state.reviewRatio === "3:4" || state.reviewRatio === "9:16";
+  const isNativeVert = isNativeVerticalProject();
+  const ratioTabs = $("#preview-ratio-tabs");
+  const nativePill = $("#native-ratio-pill");
+  if (ratioTabs) ratioTabs.classList.toggle("hidden", isNativeVert);
+  if (nativePill) {
+    nativePill.classList.toggle("hidden", !isNativeVert);
+    if (isNativeVert) {
+      nativePill.textContent = `原生竖版 ${state.project.video.width}×${state.project.video.height} (${state.project.native_ratio || "9:16"})`;
+    }
+  }
+  const isVert = !isNativeVert && (state.reviewRatio === "3:4" || state.reviewRatio === "9:16");
   panel.classList.toggle("hidden", !isVert);
   if (!isVert || !state.project) return;
 
@@ -817,19 +897,27 @@ function requestPreview(immediate = false) {
     $("#preview-spinner").classList.remove("hidden");
     $("#preview-ts-label").textContent = formatTs(state.previewTs);
     try {
+      const isNativeVert = isNativeVerticalProject();
+      const effRatio = isNativeVert ? (state.project.native_ratio || "9:16") : state.reviewRatio;
       const res = await api("/api/preview", {
-        ratio: state.reviewRatio,
+        ratio: effRatio,
         lang: state.reviewLang,
         timestamp: state.previewTs,
+        watermark_enabled: state.verticalWatermark,
+        ending_enabled: state.verticalEnding,
       });
       $("#preview-img").src = res.image_url;
       const guides = $("#preview-guides");
       guides.classList.remove("ratio-3x4", "ratio-9x16");
-      if (state.reviewRatio === "3:4") guides.classList.add("ratio-3x4");
-      if (state.reviewRatio === "9:16") guides.classList.add("ratio-9x16");
+      if (effRatio === "3:4") guides.classList.add("ratio-3x4");
+      if (effRatio === "9:16") guides.classList.add("ratio-9x16");
       const resMap = { "16:9": "3840×2160", "3:4": "1500×2000", "9:16": "1080×1920" };
       const resLbl = $("#preview-res-label");
-      if (resLbl) resLbl.textContent = resMap[state.reviewRatio] || `${res.width}×${res.height}`;
+      if (resLbl) {
+        resLbl.textContent = isNativeVert
+          ? `${state.project.video.width}×${state.project.video.height}`
+          : (resMap[effRatio] || `${res.width}×${res.height}`);
+      }
     } catch (e) {
       showToast("预览渲染失败: " + e.message);
     } finally {
@@ -1369,6 +1457,8 @@ function bindEvents() {
     $("#nav-review-badge").classList.add("hidden");
     $("#action-risk-hint").classList.add("hidden");
     $("#btn-parse-project").textContent = "解析并加载";
+    syncModePresetSelection(null);
+    renderPresetMatrix();
     updateInputSlotsUI();
     updateActionBar();
     showToast("已清空当前会话（历史项目草稿仍安全保留）");
@@ -1403,12 +1493,28 @@ function bindEvents() {
   });
 
   $("#btn-select-all").onclick = () => {
-    state.settings.presets.forEach((p) => state.selectedPresetIds.add(p.id));
+    getActiveModePresets().forEach((p) => state.selectedPresetIds.add(p.id));
     renderPresetMatrix();
+    persistUiState();
   };
   $("#btn-select-none").onclick = () => {
     state.selectedPresetIds.clear();
     renderPresetMatrix();
+    persistUiState();
+  };
+  $("#chk-vert-watermark").onchange = (ev) => {
+    state.verticalWatermark = ev.target.checked;
+    renderPresetMatrix();
+    persistUiState();
+    if (state.activeView === "review") requestPreview(true);
+    showToast(state.verticalWatermark ? "竖版全部 7 国已开启叠加角标" : "竖版全部 7 国已切换为无角标");
+  };
+  $("#chk-vert-ending").onchange = (ev) => {
+    state.verticalEnding = ev.target.checked;
+    renderPresetMatrix();
+    persistUiState();
+    if (state.activeView === "review") requestPreview(true);
+    showToast(state.verticalEnding ? "竖版全部 7 国已开启叠加片尾 LOGO" : "竖版全部 7 国已切换为无片尾");
   };
   $("#btn-start-render").onclick = startRenderJob;
 
@@ -1953,6 +2059,14 @@ async function bootstrap() {
       state.syncLayoutAllLangs = ui.syncLayoutAllLangs;
       $("#chk-sync-all-langs").checked = state.syncLayoutAllLangs;
     }
+    if (typeof ui.verticalWatermark === "boolean") {
+      state.verticalWatermark = ui.verticalWatermark;
+      $("#chk-vert-watermark").checked = state.verticalWatermark;
+    }
+    if (typeof ui.verticalEnding === "boolean") {
+      state.verticalEnding = ui.verticalEnding;
+      $("#chk-vert-ending").checked = state.verticalEnding;
+    }
 
     $("#topbar-output-path").textContent = basename(state.settings.output_root);
     if (state.sampleDetected.video && state.sampleDetected.timeline && state.sampleDetected.table) {
@@ -1965,6 +2079,7 @@ async function bootstrap() {
         timeline: state.project.timeline?.path || "",
         table: state.project.table?.path || "",
       };
+      syncModePresetSelection(state.project);
       state.reviewSubId = ui.reviewSubId || state.project.subtitles[0]?.id || null;
       state.reviewShotId = ui.reviewShotId || state.project.shots[0]?.id || null;
       state.previewTs = ui.previewTs != null ? Number(ui.previewTs) : (state.project.subtitles[0]?.start + 0.6 || 5.0);

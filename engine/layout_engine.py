@@ -398,6 +398,7 @@ def compute_subtitle_layout(
     concurrent_count: int = 1,
     concurrent_slot: int = 0,
     shot_mode: str = "crop",
+    native_vertical: bool = False,
 ) -> Dict[str, Any]:
     """Compute final lines, font size, pixel coordinates, anchor, and 3-color risk level."""
     override = resolve_ratio_override(override, ratio)
@@ -591,6 +592,22 @@ def compute_subtitle_layout(
                     y = min(safe_bottom, (canvas_h / 2.0) - (-440.0) * k) + dy_pct * canvas_h
             if dx_pct == 0.0:
                 x = max(safe_left, x)
+    elif native_vertical:
+        # Native vertical FCPXML: Apple Motion/FCP normalizes frame height to 1080 units (center origin).
+        k = canvas_h / 1080.0
+        raw_x = (canvas_w / 2.0) + fcp_x * k
+        raw_y = (canvas_h / 2.0) - fcp_y * k
+        out_align = override.get("align") or align
+        is_bottom_band = fcp_y <= -260.0
+        is_top_band = fcp_y >= 260.0
+        if out_align == "right":
+            anchor = "bottom-right" if is_bottom_band else ("top-right" if is_top_band else "middle-right")
+        elif out_align == "center":
+            anchor = "bottom-center" if is_bottom_band else ("top-center" if is_top_band else "center")
+        else:
+            anchor = "bottom-left" if is_bottom_band else ("top-left" if is_top_band else "middle-left")
+        x = min(safe_right, max(safe_left, raw_x)) + dx_pct * canvas_w
+        y = min(safe_bottom, max(safe_top, raw_y)) + dy_pct * canvas_h
     elif ratio == "3:4":
         x = (canvas_w / 2.0) + dx_pct * canvas_w
         base_y = 0.082
