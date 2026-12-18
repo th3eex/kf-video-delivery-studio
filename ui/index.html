@@ -22,7 +22,7 @@
       <nav class="nav-list">
         <button class="nav-item active" data-view="workspace">
           <span class="nav-icon">▶</span>
-          <span class="nav-label">交付工作台</span>
+          <span class="nav-label">素材输入</span>
         </button>
         <button class="nav-item" data-view="review">
           <span class="nav-icon">✦</span>
@@ -31,7 +31,7 @@
         </button>
         <button class="nav-item" data-view="queue">
           <span class="nav-icon">⚡</span>
-          <span class="nav-label">渲染队列</span>
+          <span class="nav-label">交付与渲染</span>
           <span id="nav-queue-badge" class="nav-badge queue hidden">0/12</span>
         </button>
         <button class="nav-item" data-view="library">
@@ -65,7 +65,7 @@
       <!-- Top Bar -->
       <header class="topbar">
         <div class="topbar-left">
-          <h1 id="view-title" class="view-title">交付工作台</h1>
+          <h1 id="view-title" class="view-title">素材输入</h1>
           <span id="project-pill" class="status-pill hidden"></span>
           <span id="autosave-pill" class="autosave-pill hidden">✓ 已自动保存</span>
         </div>
@@ -73,14 +73,10 @@
           <button id="btn-load-sample" class="btn btn-ghost btn-sm hidden" title="一键载入工作区内的测试样例">
             载入样例项目
           </button>
-          <div class="output-chip" id="btn-pick-output" title="点击修改默认输出目录">
-            <span class="chip-label">输出目录</span>
-            <span id="topbar-output-path" class="chip-val">—</span>
-          </div>
         </div>
       </header>
 
-      <!-- VIEW 1: WORKSPACE (Import + 12 Presets + Batch Render Queue) -->
+      <!-- VIEW 1: WORKSPACE (Step 1: Clean 3-Slot Import + Project Summary) -->
       <section id="view-workspace" class="view active">
         <!-- Step 1: 3-Slot Drag & Drop -->
         <div class="card drop-panel" id="global-drop-zone">
@@ -125,25 +121,39 @@
             </div>
           </div>
 
-          <!-- Loaded Project Meta Strip -->
+          <!-- Loaded Project Meta Strip & Next Step CTA -->
           <div id="project-meta-bar" class="meta-strip hidden">
-            <div class="meta-field">
-              <label>输出文件前缀</label>
-              <input id="input-base-name" type="text" class="input-inline" placeholder="例如：SKU.0001 产品解说视频" />
+            <div class="meta-summary-block">
+              <div class="meta-mode-row">
+                <span id="meta-mode-pill" class="mode-badge">横版 12 版本模式</span>
+                <span id="meta-risk-pill" class="risk-hint hidden"></span>
+              </div>
+              <div class="meta-stats" id="meta-stats-text"></div>
             </div>
-            <div class="meta-stats" id="meta-stats-text"></div>
-            <button id="btn-go-review" class="btn btn-secondary btn-sm">前往人工校对 →</button>
+            <div class="meta-next-actions">
+              <button id="btn-go-export" class="btn btn-secondary btn-sm">直接去交付导出 →</button>
+              <button id="btn-go-review" class="btn btn-primary btn-sm">前往人工校对 →</button>
+            </div>
           </div>
         </div>
+      </section>
 
-        <!-- Step 2: Delivery Matrix (12-Version Landscape OR 7-Language Native Vertical) -->
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <div id="matrix-card-title" class="card-title">② 12 版本交付矩阵</div>
-              <div id="matrix-card-desc" class="card-desc">默认全选 12 套标准版本；7 国 4K 严格 &lt; 100MB（自动拉满 100MB 内最高画质），自动按语系/画幅匹配角标、片尾及 AI 标识</div>
+      <!-- VIEW 3: DELIVERY MATRIX + RENDER QUEUE + STICKY EXPORT DOCK -->
+      <section id="view-queue" class="view">
+        <!-- Collapsible Card 1: Delivery Version Matrix -->
+        <div id="matrix-collapse-card" class="card collapsible-card">
+          <div id="matrix-collapse-toggle" class="collapse-head" role="button" tabindex="0">
+            <div class="collapse-head-left">
+              <span class="collapse-chevron" aria-hidden="true">▾</span>
+              <div class="collapse-title-wrap">
+                <div class="collapse-title-row">
+                  <span id="matrix-card-title" class="card-title">② 12 版本交付矩阵</span>
+                  <span id="matrix-selected-badge" class="collapse-badge">已选 12/12</span>
+                </div>
+                <div id="matrix-card-desc" class="card-desc">默认全选 12 套标准版本；7 国 4K 严格 &lt; 100MB（自动拉满 100MB 内最高画质），自动按语系/画幅匹配角标、片尾及 AI 标识</div>
+              </div>
             </div>
-            <div class="card-actions">
+            <div class="card-actions" data-no-collapse="1">
               <div id="vertical-global-toggles" class="card-actions hidden">
                 <label class="toggle-chip sm" title="一键控制全部 7 国竖版是否叠加对应比例角标">
                   <input type="checkbox" id="chk-vert-watermark" checked />
@@ -158,55 +168,72 @@
               <button id="btn-select-none" class="btn btn-ghost btn-sm">清空</button>
             </div>
           </div>
-
-          <div id="preset-groups-container" class="preset-groups"></div>
-        </div>
-
-        <!-- Sticky Action Footer -->
-        <div class="action-bar">
-          <div class="action-info">
-            <span id="action-summary">请先载入 3 个素材文件</span>
-            <span id="action-risk-hint" class="risk-hint hidden"></span>
-          </div>
-          <div class="action-buttons">
-            <button id="btn-start-render" class="btn btn-primary btn-lg" disabled>▶ 一键批量生成所选版本</button>
+          <div id="matrix-collapse-body" class="collapse-body">
+            <div id="preset-groups-container" class="preset-groups"></div>
           </div>
         </div>
-      </section>
 
-      <!-- VIEW 2B: DEDICATED RENDER QUEUE VIEW -->
-      <section id="view-queue" class="view">
-        <div id="queue-empty" class="empty-state">
-          <div class="empty-icon">⚡</div>
-          <div class="empty-title">当前没有正在执行的渲染任务</div>
-          <div class="empty-desc">在「交付工作台」勾选需要生成的版本，点击一键批量生成后会自动跳转至此</div>
-          <button class="btn btn-primary" data-jump="workspace">前往交付工作台</button>
-        </div>
-
-        <div id="queue-body" class="queue-page hidden">
-          <div class="card queue-hero">
-            <div class="queue-hero-top">
-              <div>
-                <div class="queue-hero-title" id="queue-title">正在批量渲染（0/12）</div>
-                <div class="queue-hero-desc" id="queue-desc">输出目录：—</div>
-              </div>
-              <div class="card-actions">
-                <button id="btn-queue-back" class="btn btn-ghost btn-sm" data-jump="workspace">返回工作台</button>
-                <button id="btn-open-qa-csv" class="btn btn-secondary btn-sm hidden">查看 QA 质检表</button>
-                <button id="btn-open-job-dir" class="btn btn-primary btn-sm hidden">在 Finder 中打开成品</button>
+        <!-- Collapsible Card 2: Render Queue -->
+        <div id="queue-collapse-card" class="card collapsible-card collapsed">
+          <div id="queue-collapse-toggle" class="collapse-head" role="button" tabindex="0">
+            <div class="collapse-head-left">
+              <span class="collapse-chevron" aria-hidden="true">▾</span>
+              <div class="collapse-title-wrap">
+                <div class="collapse-title-row">
+                  <span id="queue-title" class="card-title">③ 渲染队列</span>
+                  <span id="queue-status-pill" class="collapse-badge muted">待开始</span>
+                </div>
+                <div id="queue-desc" class="card-desc">确认上方交付版本与底部输出设置后，点击「一键批量生成」即刻开始并发渲染</div>
               </div>
             </div>
-            <div class="queue-overall-bar">
-              <div class="progress-track lg"><div id="queue-overall-fill" class="progress-fill" style="width:0%"></div></div>
-              <div class="queue-overall-stats">
-                <span id="queue-overall-pct" class="mono">0%</span>
-                <span id="queue-overall-time" class="mono">已用 00:00</span>
-              </div>
+            <div class="card-actions" data-no-collapse="1">
+              <button id="btn-open-qa-csv" class="btn btn-secondary btn-sm hidden">查看 QA 质检表</button>
+              <button id="btn-open-job-dir" class="btn btn-primary btn-sm hidden">在 Finder 中打开成品</button>
             </div>
           </div>
 
-          <div class="card queue-list-card">
-            <div id="queue-list" class="queue-list"></div>
+          <div id="queue-collapse-body" class="collapse-body">
+            <div id="queue-empty" class="queue-inline-empty">
+              暂无正在执行的渲染任务 —— 在上方勾选需要生成的版本，确认底部文件前缀与输出目录后点击「一键批量生成」即可开始。
+            </div>
+
+            <div id="queue-body" class="queue-page hidden">
+              <div class="queue-overall-bar">
+                <div class="progress-track lg"><div id="queue-overall-fill" class="progress-fill" style="width:0%"></div></div>
+                <div class="queue-overall-stats">
+                  <span id="queue-overall-pct" class="mono">0%</span>
+                  <span id="queue-overall-time" class="mono">已用 00:00</span>
+                </div>
+              </div>
+              <div id="queue-list" class="queue-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sticky Bottom Export Dock (File Prefix + Output Folder + Batch Render CTA) -->
+        <div class="export-dock">
+          <div class="export-dock-config">
+            <div class="dock-field dock-prefix">
+              <label for="input-base-name">文件前缀</label>
+              <input id="input-base-name" type="text" class="dock-input" placeholder="例如：SKU.0001 产品解说视频" />
+            </div>
+            <div class="dock-field dock-output">
+              <label>输出目录</label>
+              <button id="btn-pick-output" class="dock-dir-btn" title="点击直接更改成品输出目录">
+                <span class="dock-dir-icon">📁</span>
+                <span id="dock-output-path" class="dock-dir-path">—</span>
+                <span class="dock-dir-change">更改</span>
+              </button>
+            </div>
+          </div>
+          <div class="export-dock-actions">
+            <div class="action-info">
+              <span id="action-summary">请先在「素材输入」载入 3 个素材文件</span>
+              <span id="action-risk-hint" class="risk-hint hidden"></span>
+            </div>
+            <div class="action-buttons">
+              <button id="btn-start-render" class="btn btn-primary btn-lg" disabled>▶ 一键批量生成所选版本</button>
+            </div>
           </div>
         </div>
       </section>
@@ -216,8 +243,8 @@
         <div id="review-empty" class="empty-state">
           <div class="empty-icon">✦</div>
           <div class="empty-title">尚未载入项目素材</div>
-          <div class="empty-desc">请先在「交付工作台」拖入 4K 母版、FCPXML 与字幕需求表</div>
-          <button class="btn btn-primary" data-jump="workspace">返回工作台</button>
+          <div class="empty-desc">请先在「素材输入」拖入母版视频、FCPXML 与字幕需求表</div>
+          <button class="btn btn-primary" data-jump="workspace">前往素材输入</button>
         </div>
 
         <div id="review-body" class="review-layout hidden">
@@ -239,7 +266,7 @@
                 <span>仅看预警</span>
               </label>
               <button id="btn-export-csv" class="btn btn-ghost btn-sm">导出字幕表</button>
-              <button id="btn-confirm-review" class="btn btn-primary btn-sm">校对完成 → 去交付</button>
+              <button id="btn-confirm-review" class="btn btn-primary btn-sm">校对完成 → 去交付导出</button>
             </div>
           </div>
 

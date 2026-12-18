@@ -192,13 +192,13 @@ function switchView(name, skipPersist = false) {
   $$(".nav-item[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
   const titles = {
-    workspace: "交付工作台",
+    workspace: "素材输入",
     review: "人工校对台",
-    queue: "渲染队列",
+    queue: "交付与渲染",
     library: "品牌与预设库",
     history: "历史与质检",
   };
-  $("#view-title").textContent = titles[name] || "交付工作台";
+  $("#view-title").textContent = titles[name] || "素材输入";
   if (name === "review" && state.project) {
     renderReviewStage();
   }
@@ -342,6 +342,12 @@ function renderProjectSummary() {
 
   $("#project-meta-bar").classList.remove("hidden");
   $("#input-base-name").value = p.base_name;
+  const modePill = $("#meta-mode-pill");
+  if (modePill) {
+    modePill.textContent = isVert
+      ? `原生竖版 7 国直出 (${p.video.width}×${p.video.height} · ${p.native_ratio || "9:16"})`
+      : "横版 12 版本交付模式 (16:9 / 3:4 / 9:16)";
+  }
 
   const endTxt = p.timeline.ending_start != null ? `片尾入点 ${p.timeline.ending_start}s` : "片尾自动衔接";
   const wmT = p.timeline.watermark_timing || {};
@@ -370,12 +376,15 @@ function renderProjectSummary() {
     badge.classList.add("hidden");
   }
 
-  const riskHint = $("#action-risk-hint");
-  if (totalAlerts > 0) {
-    riskHint.textContent = `校对提示：${errs} 个超长/缺译，${warns} 个建议预览`;
-    riskHint.classList.remove("hidden");
-  } else {
-    riskHint.classList.add("hidden");
+  const riskText = `校对提示：${errs} 个超长/缺译，${warns} 个建议预览`;
+  for (const el of [$("#action-risk-hint"), $("#meta-risk-pill")]) {
+    if (!el) continue;
+    if (totalAlerts > 0) {
+      el.textContent = riskText;
+      el.classList.remove("hidden");
+    } else {
+      el.classList.add("hidden");
+    }
   }
 }
 
@@ -452,14 +461,40 @@ function renderPresetMatrix() {
   updateActionBar();
 }
 
+function setCardCollapsed(selector, collapsed) {
+  const card = $(selector);
+  if (!card) return;
+  card.classList.toggle("collapsed", Boolean(collapsed));
+}
+
+function updateOutputDirDisplay() {
+  const root = state.settings?.output_root || "";
+  const el = $("#dock-output-path");
+  if (el) {
+    el.textContent = basename(root) || "未设置";
+    el.title = root;
+  }
+  const btn = $("#btn-pick-output");
+  if (btn) {
+    btn.title = root ? `当前输出目录：${root}（点击直接更改）` : "点击选择成品输出目录";
+  }
+}
+
 function updateActionBar() {
+  const total = getActiveModePresets().length;
   const n = state.selectedPresetIds.size;
   const hasProj = Boolean(state.project);
+  const badge = $("#matrix-selected-badge");
+  if (badge) {
+    badge.textContent = `已选 ${n}/${total}`;
+    badge.classList.toggle("muted", n === 0);
+  }
+  updateOutputDirDisplay();
   $("#btn-start-render").disabled = !hasProj || n === 0;
   if (!hasProj) {
-    $("#action-summary").textContent = "请先在上方拖入 3 个素材文件并解析";
+    $("#action-summary").textContent = "请先在「素材输入」拖入 3 个素材文件并解析";
   } else {
-    $("#action-summary").textContent = `已选 ${n} 个交付版本 · 输出至 ${basename(state.settings.output_root)}`;
+    $("#action-summary").textContent = `已选 ${n}/${total} 个交付版本`;
   }
 }
 
@@ -481,8 +516,12 @@ async function startRenderJob() {
     state.activeJobId = job.job_id;
     state.jobStartedAt = Date.now();
     renderJobQueue(job);
-    // Immediately jump to the dedicated Render Queue screen so progress is front-and-center!
-    switchView("queue");
+    // Smart auto-collapse: fold the preset matrix to a compact summary row and expand the live queue!
+    setCardCollapsed("#matrix-collapse-card", true);
+    setCardCollapsed("#queue-collapse-card", false);
+    if (state.activeView !== "queue") switchView("queue");
+    const qView = $("#view-queue");
+    if (qView) qView.scrollTo({ top: 0, behavior: "smooth" });
     showToast(`已启动 ${job.total} 个版本并发渲染`);
     startPollingJob(job.job_id);
   } catch (e) {
@@ -532,9 +571,22 @@ function renderJobQueue(job) {
   else if (job.status === "done_with_errors") qBadge.classList.add("error");
 
   const statusText = job.status === "running"
-    ? `正在并发渲染（${job.completed}/${job.total} 完成）`
-    : (job.failed === 0 ? `✓ 全部 ${job.completed}/${job.total} 个版本交付完成` : `交付结束（成功 ${job.completed}，失败 ${job.failed}）`);
+    ? `③ 渲染队列 · 正在并发渲染`
+    : (job.failed === 0 ? `③ 渲染队列 · 全部交付完成` : `③ 渲染队列 · 交付结束`);
   $("#queue-title").textContent = statusText;
+  const qPill = $("#queue-status-pill");
+  if (qPill) {
+    qPill.classList.remove("muted", "ok", "err");
+    if (job.status === "running") {
+      qPill.textContent = `进行中 ${job.completed}/${job.total} · ${overallPct}%`;
+    } else if (job.failed === 0) {
+      qPill.textContent = `✓ 已完成 ${job.completed}/${job.total}`;
+      qPill.classList.add("ok");
+    } else {
+      qPill.textContent = `成功 ${job.completed} / 失败 ${job.failed}`;
+      qPill.classList.add("err");
+    }
+  }
   let descExtra = "";
   if (job.ai_tag_required) {
     descExtra = job.ai_tag_failed_count > 0
@@ -1456,6 +1508,8 @@ function bindEvents() {
     $("#btn-clear-project").classList.add("hidden");
     $("#nav-review-badge").classList.add("hidden");
     $("#action-risk-hint").classList.add("hidden");
+    if ($("#meta-risk-pill")) $("#meta-risk-pill").classList.add("hidden");
+    $("#input-base-name").value = "";
     $("#btn-parse-project").textContent = "解析并加载";
     syncModePresetSelection(null);
     renderPresetMatrix();
@@ -1472,11 +1526,35 @@ function bindEvents() {
   // Clicking the primary Parse/Reparse button forces a fresh reload from disk (ignoring old draft overrides)
   $("#btn-parse-project").onclick = () => loadProject(Boolean(state.project));
   $("#btn-go-review").onclick = () => switchView("review");
-  $("#action-risk-hint").onclick = () => {
+  $("#btn-go-export").onclick = () => switchView("queue");
+  const jumpToReviewWarnings = () => {
     state.onlyWarnings = true;
     $("#chk-only-warnings").checked = true;
     switchView("review");
   };
+  $("#action-risk-hint").onclick = jumpToReviewWarnings;
+  if ($("#meta-risk-pill")) $("#meta-risk-pill").onclick = jumpToReviewWarnings;
+
+  // Collapsible card headers in Delivery & Render view
+  const bindCollapse = (toggleSel, cardSel) => {
+    const head = $(toggleSel);
+    const card = $(cardSel);
+    if (!head || !card) return;
+    const toggle = () => card.classList.toggle("collapsed");
+    head.addEventListener("click", (ev) => {
+      if (ev.target.closest("[data-no-collapse]")) return;
+      toggle();
+    });
+    head.addEventListener("keydown", (ev) => {
+      if (ev.target.closest("[data-no-collapse]")) return;
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggle();
+      }
+    });
+  };
+  bindCollapse("#matrix-collapse-toggle", "#matrix-collapse-card");
+  bindCollapse("#queue-collapse-toggle", "#queue-collapse-card");
 
   $("#btn-load-sample").onclick = async () => {
     const d = state.sampleDetected;
@@ -1589,7 +1667,7 @@ function bindEvents() {
     state.onlyWarnings = ev.target.checked;
     renderReviewStage();
   };
-  $("#btn-confirm-review").onclick = () => switchView("workspace");
+  $("#btn-confirm-review").onclick = () => switchView("queue");
   $("#btn-export-csv").onclick = async () => {
     const res = await api("/api/project/export-csv", {});
     showToast(`已导出校对后字幕表：${basename(res.path)}`);
@@ -1922,7 +2000,19 @@ function bindEvents() {
     $("#settings-modal").classList.remove("hidden");
   };
   $("#btn-open-settings").onclick = openPrefs;
-  $("#btn-pick-output").onclick = openPrefs;
+  $("#btn-pick-output").onclick = async () => {
+    const ps = await pickPath({ title: "选择成品输出目录", allowFiles: false, allowDirs: true });
+    if (!ps[0]) return;
+    try {
+      const { settings } = await api("/api/settings/save", { output_root: ps[0] });
+      state.settings = settings;
+      updateOutputDirDisplay();
+      updateActionBar();
+      showToast(`输出目录已更新：${basename(settings.output_root)}`);
+    } catch (e) {
+      showToast("更新输出目录失败: " + e.message, 3500);
+    }
+  };
   $("#btn-close-settings").onclick = () => $("#settings-modal").classList.add("hidden");
   $("#btn-cancel-settings").onclick = () => $("#settings-modal").classList.add("hidden");
   $("#btn-pref-browse").onclick = async () => {
@@ -1941,7 +2031,7 @@ function bindEvents() {
       auto_check_update: $("#pref-auto-update").checked,
     });
     state.settings = settings;
-    $("#topbar-output-path").textContent = basename(settings.output_root);
+    updateOutputDirDisplay();
     $("#settings-modal").classList.add("hidden");
     updateActionBar();
     showToast("偏好设置已保存");
@@ -2068,7 +2158,7 @@ async function bootstrap() {
       $("#chk-vert-ending").checked = state.verticalEnding;
     }
 
-    $("#topbar-output-path").textContent = basename(state.settings.output_root);
+    updateOutputDirDisplay();
     if (state.sampleDetected.video && state.sampleDetected.timeline && state.sampleDetected.table) {
       $("#btn-load-sample").classList.remove("hidden");
     }
@@ -2092,7 +2182,7 @@ async function bootstrap() {
     if (state.project) {
       renderProjectSummary();
       markAutoSaved(data.last_saved_at);
-      const restoreView = ui.activeView && ui.activeView !== "queue" ? ui.activeView : "workspace";
+      const restoreView = ui.activeView || "workspace";
       switchView(restoreView, true);
       if (data.restored_from_cache) {
         showToast(`已自动恢复上次操作进度${data.last_saved_at ? `（保存于 ${data.last_saved_at}）` : ""}`, 3600);
