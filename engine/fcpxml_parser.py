@@ -274,6 +274,71 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
             "scale": 1.0,
         })
 
+    # Helper: extract FCPXML <timeMap> retiming (speed factor, source_start, reverse) on a clip
+    def extract_clip_retiming(clip_elem: ET.Element, clip_start_sec: float, clip_dur_sec: float) -> Dict[str, Any]:
+        tm = clip_elem.find("timeMap")
+        if tm is None:
+            for sub in clip_elem:
+                if sub.tag in ("video", "asset-clip", "clip"):
+                    tm = sub.find("timeMap")
+                    if tm is not None:
+                        break
+        if tm is None:
+            return {
+                "has_timemap": False,
+                "speed": 1.0,
+                "source_start": round(max(0.0, clip_start_sec), 3),
+                "reverse": False,
+            }
+
+        pts: List[Tuple[float, float]] = []
+        for tp in tm.findall("timept"):
+            t_out = float(parse_fcpxml_time(tp.attrib.get("time")))
+            t_src = float(parse_fcpxml_time(tp.attrib.get("value")))
+            pts.append((t_out, t_src))
+        pts.sort(key=lambda x: x[0])
+        if len(pts) < 2:
+            return {
+                "has_timemap": False,
+                "speed": 1.0,
+                "source_start": round(max(0.0, clip_start_sec), 3),
+                "reverse": False,
+            }
+
+        def interp_src(t_q: float) -> float:
+            if t_q <= pts[0][0]:
+                dt0 = pts[1][0] - pts[0][0]
+                if dt0 > 1e-6:
+                    return pts[0][1] + (t_q - pts[0][0]) * ((pts[1][1] - pts[0][1]) / dt0)
+                return pts[0][1]
+            if t_q >= pts[-1][0]:
+                dt1 = pts[-1][0] - pts[-2][0]
+                if dt1 > 1e-6:
+                    return pts[-1][1] + (t_q - pts[-1][0]) * ((pts[-1][1] - pts[-2][1]) / dt1)
+                return pts[-1][1]
+            for (t0, v0), (t1, v1) in zip(pts[:-1], pts[1:]):
+                if t0 <= t_q <= t1 and t1 > t0:
+                    ratio = (t_q - t0) / (t1 - t0)
+                    return v0 + ratio * (v1 - v0)
+            return pts[0][1]
+
+        t_a = max(pts[0][0], clip_start_sec)
+        t_b = min(pts[-1][0], clip_start_sec + clip_dur_sec) if clip_dur_sec > 0 else pts[-1][0]
+        if t_b - t_a < 0.05:
+            t_a, t_b = pts[0][0], pts[-1][0]
+        v_a = interp_src(t_a)
+        v_b = interp_src(t_b)
+        dt = max(0.01, t_b - t_a)
+        dv = v_b - v_a
+        speed = abs(dv) / dt if abs(dv) > 0.01 else 1.0
+        speed = max(0.1, min(10.0, speed))
+        return {
+            "has_timemap": True,
+            "speed": round(speed, 4),
+            "source_start": round(max(0.0, min(v_a, v_b)), 3),
+            "reverse": dv < -0.01,
+        }
+
     # Helper: extract opacity keyframe fade-in / fade-out durations on a <title> element
     def extract_opacity_fades(title_elem: ET.Element) -> Tuple[float, float]:
         fi, fo = 0.0, 0.0
@@ -418,6 +483,7 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
             kf_fi, kf_fo = extract_opacity_fades(elem)
             e_fi = round(max(sib_fade_in, kf_fi), 3)
             e_fo = round(max(sib_fade_out, kf_fo), 3)
+            rt = extract_clip_retiming(elem, float(st), dur_sec)
             if ending_start is None or t_val < ending_start:
                 ending_start = t_val
                 ending_timing = {
@@ -426,6 +492,10 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
                     "duration": dur_sec,
                     "fade_in": e_fi,
                     "fade_out": e_fo,
+                    "speed": rt["speed"],
+                    "source_start": rt["source_start"],
+                    "reverse": rt["reverse"],
+                    "has_timemap": rt["has_timemap"],
                 }
         elif ("角标" in name or "watermark" in name.lower()) and dur > 0:
             t_val = round(float(tl), 3)
@@ -477,6 +547,7 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
         "fps": seq_fmt["fps"],
         "width": seq_fmt["width"],
         "height": seq_fmt["height"],
+        "sequence_duration": round(float(seq_dur), 3) if seq_dur > 0 else None,
         "subtitles": subtitles,
         "shots": shots,
         "ending_start": ending_start,

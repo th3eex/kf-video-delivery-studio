@@ -1,10 +1,18 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.13",
-  "build": "20261218.15",
+  "version": "1.1.14",
+  "build": "20261218.16",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.14",
+      "date": "2026-12-18",
+      "highlights": [
+        "修复成品结尾多出多余时长的问题：严格按 FCPXML 片尾实际裁剪时长与母版时长精准对齐并截断，不再固定强行拉长至 4 秒",
+        "完整支持 FCPXML 片尾 LOGO 动画的 <timeMap> 变速（加速、减速、倒放）与入点裁剪，渲染与实时预览均 1:1 还原"
+      ]
+    },
     {
       "version": "1.1.13",
       "date": "2026-12-18",

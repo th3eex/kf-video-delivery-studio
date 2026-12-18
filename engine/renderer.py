@@ -491,10 +491,12 @@ def render_preview_frame(
                 )
                 cur = nxt
             end_rel = max(0.0, timestamp - t_end)
-            end_ts = min(3.92, end_rel)
+            end_speed = max(0.1, min(10.0, float((ending_timing or {}).get("speed", 1.0) or 1.0)))
+            end_src_start = max(0.0, float((ending_timing or {}).get("source_start", 0.0) or 0.0))
+            end_dur_est = float((ending_timing or {}).get("duration", 4.0)) or 4.0
+            end_ts = min(3.92, max(0.0, end_src_start + end_rel * end_speed))
             end_fi = float((ending_timing or {}).get("fade_in", 0.0))
             end_fo = float((ending_timing or {}).get("fade_out", 0.0))
-            end_dur_est = float((ending_timing or {}).get("duration", 4.0)) or 4.0
             end_alpha = 1.0
             if end_fi > 0.01 and end_rel < end_fi:
                 end_alpha = min(end_alpha, max(0.0, end_rel / end_fi))
@@ -583,19 +585,40 @@ def render_preset_video(
     end_path = slot.get("ending", "") if preset.get("ending_enabled") else ""
     ending_enabled = bool(preset.get("ending_enabled") and end_path and os.path.exists(end_path))
 
-    ending_dur = 4.0
+    raw_ending_dur = 4.0
     if ending_enabled:
         try:
             end_info = probe_media(end_path)
             if end_info["duration"] > 0.5:
-                ending_dur = end_info["duration"]
+                raw_ending_dur = float(end_info["duration"])
         except Exception:
             pass
 
-    t_end = ending_start if ending_start is not None else max(0.0, src_dur - float(settings.get("ending_default_overlap", 1.48)))
-    t_end = min(t_end, src_dur)
+    xml_end_dur = float((ending_timing or {}).get("duration") or 0.0)
+    end_speed = max(0.1, min(10.0, float((ending_timing or {}).get("speed", 1.0) or 1.0)))
+    end_src_start = max(0.0, float((ending_timing or {}).get("source_start", 0.0) or 0.0))
+    end_reverse = bool((ending_timing or {}).get("reverse", False))
+
+    if ending_start is not None:
+        t_end = min(float(ending_start), src_dur)
+    else:
+        # Without XML ending marker, fit ending cleanly inside master video duration (no unexpected extra tail)
+        t_end = max(0.0, src_dur - raw_ending_dur)
+
+    if ending_enabled:
+        if xml_end_dur > 0.1:
+            # Strictly honor exact ending duration from FCPXML (including trimmed or <timeMap>-retimed endings!)
+            played_end_dur = round(xml_end_dur, 3)
+        else:
+            played_end_dur = round(min(raw_ending_dur, max(0.5, src_dur - t_end)), 3)
+        xml_end_finish = round(t_end + played_end_dur, 3)
+        # Never extend beyond max(clean_master_duration, xml_ending_finish)
+        total_dur = round(max(src_dur, xml_end_finish), 3)
+    else:
+        played_end_dur = 0.0
+        total_dur = src_dur
+
     fade_dur = float(settings.get("ending_fade_duration", 1.0))
-    total_dur = round(t_end + ending_dur, 3) if ending_enabled else src_dur
 
     ai_path = ""
     active_ai_ranges: List[Dict[str, Any]] = []
@@ -804,36 +827,54 @@ def render_preset_video(
                 cur = nxt
             in_idx += 1
 
-        # 5. Ending composition: 1s fade-to-black on main+sub + pad black to total_dur + transparent ending mov on top
-        #    Also preserves any fade-in / fade-out transitions or opacity keyframes on the ending clip from FCPXML!
+        # 5. Ending composition: fade-to-black on main+sub + transparent ending mov on top
+        #    Strictly matches FCPXML ending duration, <timeMap> speed/reverse, source head trim, and fade-in/fade-out!
         if ending_enabled:
-            extra_pad = max(0.0, total_dur - src_dur + 0.1)
-            fparts.append(
-                f"[{cur}]fade=t=out:st={t_end:.3f}:d={fade_dur:.3f},"
-                f"tpad=stop_mode=add:stop_duration={extra_pad:.3f}:color=black,"
-                f"trim=duration={total_dur:.3f},setpts=PTS-STARTPTS[v_faded]"
-            )
+            extra_pad = max(0.0, total_dur - src_dur + 0.05)
+            v_fade_chain = [f"[{cur}]fade=t=out:st={t_end:.3f}:d={fade_dur:.3f}"]
+            if extra_pad > 0.02:
+                v_fade_chain.append(f"tpad=stop_mode=add:stop_duration={extra_pad:.3f}:color=black")
+            v_fade_chain.append(f"trim=duration={total_dur:.3f},setpts=PTS-STARTPTS")
+            fparts.append(",".join(v_fade_chain) + "[v_faded]")
+
             inputs.extend(["-i", end_path])
             end_lbl = f"end{in_idx}"
             end_fi = max(0.0, float((ending_timing or {}).get("fade_in", 0.0)))
             end_fo = max(0.0, float((ending_timing or {}).get("fade_out", 0.0)))
-            if end_fi + end_fo > ending_dur and ending_dur > 0:
-                sf = (ending_dur * 0.95) / (end_fi + end_fo)
+            if end_fi + end_fo > played_end_dur and played_end_dur > 0:
+                sf = (played_end_dur * 0.95) / (end_fi + end_fo)
                 end_fi *= sf
                 end_fo *= sf
-            e_chain = [f"[{in_idx}:v]fps={fps},scale={w}:{h}:flags=lanczos,format=rgba"]
+
+            e_chain = [f"[{in_idx}:v]scale={w}:{h}:flags=lanczos,format=rgba"]
+            if end_src_start > 0.02:
+                e_chain.append(f"trim=start={end_src_start:.3f},setpts=PTS-STARTPTS")
+            else:
+                e_chain.append("setpts=PTS-STARTPTS")
+            if end_reverse:
+                e_chain.append("reverse")
+            if abs(end_speed - 1.0) > 0.01:
+                e_chain.append(f"setpts=(PTS-STARTPTS)/{end_speed:.5f}")
+            e_chain.append(f"fps={fps}")
+
+            avail_after_speed = max(0.1, (raw_ending_dur - end_src_start) / end_speed)
+            if played_end_dur > avail_after_speed + 0.02:
+                e_chain.append(f"tpad=stop_mode=clone:stop_duration={played_end_dur - avail_after_speed + 0.05:.3f}")
+            e_chain.append(f"trim=duration={played_end_dur:.3f},setpts=PTS-STARTPTS")
+
             if end_fi > 0.015:
                 e_chain.append(f"fade=t=in:st=0:d={end_fi:.3f}:alpha=1")
             if end_fo > 0.015:
-                e_chain.append(f"fade=t=out:st={max(0.0, ending_dur - end_fo):.3f}:d={end_fo:.3f}:alpha=1")
+                e_chain.append(f"fade=t=out:st={max(0.0, played_end_dur - end_fo):.3f}:d={end_fo:.3f}:alpha=1")
             e_chain.append(f"setpts=PTS+{t_end:.3f}/TB")
             fparts.append(",".join(e_chain) + f"[{end_lbl}]")
             fparts.append(
-                f"[v_faded][{end_lbl}]overlay=0:0:eof_action=pass:shortest=0,format=yuv420p[v_final]"
+                f"[v_faded][{end_lbl}]overlay=0:0:eof_action=pass:shortest=0,"
+                f"trim=duration={total_dur:.3f},format=yuv420p[v_final]"
             )
             in_idx += 1
         else:
-            fparts.append(f"[{cur}]format=yuv420p[v_final]")
+            fparts.append(f"[{cur}]trim=duration={total_dur:.3f},format=yuv420p[v_final]")
 
         # Audio pipeline
         if has_audio:
