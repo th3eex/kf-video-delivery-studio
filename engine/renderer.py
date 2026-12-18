@@ -4,6 +4,7 @@ import csv
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -86,7 +87,7 @@ def extract_shot_thumbnails(
     for sh in shots:
         sid = sh["id"]
         mid = round((sh["start"] + sh["end"]) / 2.0, 3)
-        out_path = os.path.join(out_dir, f"{sid}.jpg")
+        out_path = os.path.join(out_dir, f"{sid}_{int(round(mid * 100))}.jpg")
         if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
             result[sid] = out_path
         else:
@@ -113,6 +114,57 @@ def extract_shot_thumbnails(
                     result[sid] = out_path
 
     return result
+
+
+def detect_scene_shots(
+    video_path: str,
+    total_duration: float,
+    max_end: Optional[float] = None,
+    threshold: float = 0.28,
+    min_shot_dur: float = 0.8,
+) -> List[Dict[str, Any]]:
+    """Fast FFmpeg visual scene-cut detector used when FCPXML only contains a single flattened master clip."""
+    end_limit = round(min(total_duration, max_end) if (max_end and max_end > 1.0) else total_duration, 3)
+    if end_limit < 2.0:
+        return []
+
+    ffmpeg = get_ffmpeg()
+    cmd = [
+        ffmpeg, "-hide_banner", "-i", video_path,
+        "-t", f"{end_limit:.3f}",
+        "-vf", f"fps=5,scale=320:-2,select='gt(scene,{threshold:.2f})',showinfo",
+        "-an", "-f", "null", "-",
+    ]
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=45)
+        raw_cuts = [round(float(m), 3) for m in re.findall(r"pts_time:([0-9.]+)", proc.stderr)]
+    except Exception:
+        return []
+
+    # Filter & deduplicate cuts respecting minimum shot duration
+    boundaries = [0.0]
+    for c in sorted(raw_cuts):
+        if c - boundaries[-1] >= min_shot_dur and end_limit - c >= min_shot_dur:
+            boundaries.append(c)
+    boundaries.append(end_limit)
+
+    if len(boundaries) <= 2:
+        return []
+
+    shots: List[Dict[str, Any]] = []
+    for idx, (s, e) in enumerate(zip(boundaries[:-1], boundaries[1:]), 1):
+        shots.append({
+            "id": f"shot_{idx:02d}",
+            "index": idx,
+            "name": f"自动识镜头 {idx}",
+            "start": round(s, 3),
+            "end": round(e, 3),
+            "duration": round(e - s, 3),
+            "mode": "crop",
+            "offset_x": 0.0,
+            "scale": 1.0,
+        })
+    return shots
 
 
 def _build_shot_reframe_filter(

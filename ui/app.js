@@ -1541,6 +1541,48 @@ function bindEvents() {
   $("#rng-shot-val").addEventListener("dblclick", resetShotSlider);
   $("#shot-slider-label").addEventListener("dblclick", resetShotSlider);
 
+  $("#btn-split-shot").onclick = async () => {
+    if (!state.project) return;
+    try {
+      const { shots, active_shot_id, saved_at, undo } = await api("/api/project/split-shot", {
+        timestamp: state.previewTs,
+      });
+      state.project.shots = shots;
+      if (active_shot_id) state.reviewShotId = active_shot_id;
+      if (saved_at) markAutoSaved(saved_at);
+      updateUndoButtons(undo);
+      renderProjectSummary();
+      renderShotPanel();
+      requestPreview(true);
+      showToast(`已在 ${state.previewTs.toFixed(1)}s 拆分镜头，当前共 ${shots.length} 个镜头`);
+    } catch (e) {
+      showToast(e.message, 3500);
+    }
+  };
+
+  $("#btn-detect-shots").onclick = async () => {
+    if (!state.project) return;
+    const btn = $("#btn-detect-shots");
+    btn.disabled = true;
+    btn.textContent = "识别中...";
+    try {
+      const { shots, saved_at, undo } = await api("/api/project/detect-shots", {});
+      state.project.shots = shots;
+      syncActiveShotToTs(state.previewTs);
+      if (saved_at) markAutoSaved(saved_at);
+      updateUndoButtons(undo);
+      renderProjectSummary();
+      renderShotPanel();
+      requestPreview(true);
+      showToast(`已自动识别并切分为 ${shots.length} 个镜头`);
+    } catch (e) {
+      showToast(e.message, 4000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "⚡ 自动识镜头";
+    }
+  };
+
   // Library actions
   $("#btn-save-library").onclick = saveLibraryChanges;
   $("#btn-reset-library").onclick = async () => {

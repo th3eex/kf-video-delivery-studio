@@ -141,29 +141,119 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
     ending_timing: Optional[Dict[str, float]] = None
     watermark_timing: Optional[Dict[str, float]] = None
 
-    # 1. Extract primary storyline shots (for per-shot vertical reframing)
+    # Index Compound Clip <media id="..."> sequences so <ref-clip> shots can be expanded into real cuts
+    media_spines: Dict[str, ET.Element] = {}
+    for media_el in root.findall(".//resources/media"):
+        mid = media_el.attrib.get("id", "")
+        mseq = media_el.find("sequence")
+        if mid and mseq is not None:
+            msp = mseq.find("spine")
+            if msp is not None:
+                media_spines[mid] = msp
+
+    # 1. Extract primary storyline shots (for per-shot vertical reframing), expanding Compound Clips (<ref-clip>)
     shot_idx = 0
-    for child in main_spine:
-        if child.tag in ("asset-clip", "clip", "gap", "video", "mc-clip", "ref-clip", "sync-clip"):
-            name = child.attrib.get("name", "")
-            if "片尾" in name:
+    raw_shot_spans: List[Tuple[float, float, str]] = []
+
+    def _collect_spine_spans(
+        spine_el: ET.Element,
+        base_tl: Fraction,
+        clip_start: Fraction,
+        win_start: Fraction,
+        win_end: Fraction,
+        depth: int = 0,
+    ) -> None:
+        if depth > 4:
+            return
+        for child in spine_el:
+            if child.tag not in ("asset-clip", "clip", "gap", "video", "mc-clip", "ref-clip", "sync-clip"):
+                continue
+            cname = child.attrib.get("name", "")
+            if "片尾" in cname or "ending" in cname.lower() or "outro" in cname.lower():
                 continue
             off = parse_fcpxml_time(child.attrib.get("offset"))
             dur = parse_fcpxml_time(child.attrib.get("duration"))
             if dur <= 0:
                 continue
-            shot_idx += 1
-            shots.append({
-                "id": f"shot_{shot_idx:02d}",
-                "index": shot_idx,
-                "name": name or f"镜头 {shot_idx}",
-                "start": round(float(off), 3),
-                "end": round(float(off + dur), 3),
-                "duration": round(float(dur), 3),
-                "mode": "crop",        # "crop" | "fit_blur" | "lr_to_tb" | "custom_scale"
-                "offset_x": 0.0,       # -1.0 (far left) .. 0.0 (center) .. +1.0 (far right)
-                "scale": 1.0,
-            })
+            tl_s = base_tl + (off - clip_start)
+            tl_e = tl_s + dur
+            clamped_s = max(win_start, tl_s)
+            clamped_e = min(win_end, tl_e)
+            if clamped_e - clamped_s <= Fraction(1, 20):
+                continue
+
+            # If this is a Compound Clip (<ref-clip>) referencing an internal <media><sequence><spine>, expand it!
+            if child.tag == "ref-clip":
+                ref_id = child.attrib.get("ref", "")
+                inner_spine = media_spines.get(ref_id)
+                if inner_spine is not None:
+                    inner_st = parse_fcpxml_time(child.attrib.get("start"))
+                    before_cnt = len(raw_shot_spans)
+                    _collect_spine_spans(inner_spine, tl_s, inner_st, clamped_s, clamped_e, depth + 1)
+                    if len(raw_shot_spans) > before_cnt:
+                        continue
+
+            raw_shot_spans.append((round(float(clamped_s), 3), round(float(clamped_e), 3), cname))
+
+    seq_dur = parse_fcpxml_time(sequence.attrib.get("duration"))
+    max_win = seq_dur if seq_dur > 0 else Fraction(36000)
+    _collect_spine_spans(main_spine, Fraction(0), Fraction(0), Fraction(0), max_win, depth=0)
+
+    # Fallback: if main_spine only had 1 clip/gap (e.g. editors who stack B-roll shots on lane="1" above a gap),
+    # inspect connected video clips on upper lanes and derive shot cut boundaries.
+    if len(raw_shot_spans) <= 1:
+        upper_cuts: List[Tuple[float, float, str]] = []
+        skip_kw = ("片尾", "角标", "ai标识", "ai-标识", "watermark", "ending", "outro", "bgm", "music", "audio", "sfx")
+        for child in main_spine:
+            c_off = parse_fcpxml_time(child.attrib.get("offset"))
+            c_st = parse_fcpxml_time(child.attrib.get("start"))
+            for sub_el in child:
+                if sub_el.tag not in ("asset-clip", "clip", "video", "ref-clip", "mc-clip", "sync-clip"):
+                    continue
+                lane = int(sub_el.attrib.get("lane", "0") or "0")
+                if lane <= 0 or sub_el.attrib.get("enabled", "1") == "0":
+                    continue
+                sname = sub_el.attrib.get("name", "")
+                low_n = sname.lower()
+                if any(k in low_n for k in skip_kw):
+                    continue
+                s_off = parse_fcpxml_time(sub_el.attrib.get("offset"))
+                s_dur = parse_fcpxml_time(sub_el.attrib.get("duration"))
+                if s_dur < Fraction(1, 3):
+                    continue
+                tl_s = round(float(c_off + (s_off - c_st)), 3)
+                tl_e = round(tl_s + float(s_dur), 3)
+                if tl_e > tl_s + 0.25:
+                    upper_cuts.append((max(0.0, tl_s), tl_e, sname))
+        if len(upper_cuts) >= 2:
+            # Build clean non-overlapping shot boundaries from upper-lane cuts
+            pts = sorted({0.0, *[s for s, _, _ in upper_cuts], *[e for _, e, _ in upper_cuts]})
+            merged_pts = [pts[0]]
+            for p in pts[1:]:
+                if p - merged_pts[-1] >= 0.4:
+                    merged_pts.append(p)
+            if len(merged_pts) >= 3:
+                raw_shot_spans = []
+                for a, b in zip(merged_pts[:-1], merged_pts[1:]):
+                    mid = (a + b) / 2.0
+                    lbl = next((n for s, e, n in upper_cuts if s <= mid <= e), "")
+                    raw_shot_spans.append((round(a, 3), round(b, 3), lbl))
+
+    for st_s, ed_s, sname in raw_shot_spans:
+        if ed_s - st_s < 0.08:
+            continue
+        shot_idx += 1
+        shots.append({
+            "id": f"shot_{shot_idx:02d}",
+            "index": shot_idx,
+            "name": sname or f"镜头 {shot_idx}",
+            "start": st_s,
+            "end": ed_s,
+            "duration": round(ed_s - st_s, 3),
+            "mode": "crop",        # "crop" | "fit_blur" | "lr_to_tb" | "custom_scale"
+            "offset_x": 0.0,       # -1.0 (far left) .. 0.0 (center) .. +1.0 (far right)
+            "scale": 1.0,
+        })
 
     # Helper: extract opacity keyframe fade-in / fade-out durations on a <title> element
     def extract_opacity_fades(title_elem: ET.Element) -> Tuple[float, float]:

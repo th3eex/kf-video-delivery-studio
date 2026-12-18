@@ -326,7 +326,13 @@
               <!-- Per-Shot Vertical Reframe Strip (Active for 3:4 and 9:16) -->
               <div id="shot-reframe-panel" class="shot-panel hidden">
                 <div class="shot-panel-head">
-                  <div class="shot-panel-title">按 FCPXML 镜头分段构图（3:4 与 9:16 自动同步）</div>
+                  <div class="shot-panel-title-wrap">
+                    <div class="shot-panel-title">按 FCPXML 镜头分段构图（3:4 与 9:16 自动同步）</div>
+                    <div class="shot-tools">
+                      <button id="btn-split-shot" class="btn btn-ghost btn-xs" title="在当前进度条时间点将镜头一分为二，方便前后分别构图">✂ 拆分镜头</button>
+                      <button id="btn-detect-shots" class="btn btn-ghost btn-xs" title="用画面转场检测自动识别全部镜头切点（适用于单条成片或复合片段 XML）">⚡ 自动识镜头</button>
+                    </div>
+                  </div>
                   <div id="active-shot-controls" class="shot-mode-bar">
                     <button class="mode-btn active" data-mode="crop" title="满屏裁切，可拖动焦点">满屏裁切</button>
                     <button class="mode-btn" data-mode="fit_blur" title="完整保留16:9画面 + 上下高斯模糊背景，适合全家福平铺">完整+模糊底</button>

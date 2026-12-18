@@ -53,6 +53,7 @@ from .fcpxml_parser import parse_timeline_file
 from .layout_engine import TextMeasurer, analyze_project_risks
 from .logger import LOGGER, LOGS_DIR, collect_diagnostics, load_version_info
 from .renderer import (
+    detect_scene_shots,
     extract_shot_thumbnails,
     probe_media,
     render_preset_video,
@@ -307,6 +308,12 @@ def load_project_bundle(video_path: str, timeline_path: str, table_path: str, fo
         sh_copy["end"] = round(min(src_dur, sh["end"]), 3)
         sh_copy["duration"] = round(max(0.05, sh_copy["end"] - sh_copy["start"]), 3)
         shots.append(sh_copy)
+    if len(shots) <= 1 and src_dur >= 4.0:
+        # FCPXML had only a single flattened video clip (or SRT mode): auto-detect visual scene cuts!
+        auto_shots = detect_scene_shots(video_path, src_dur, max_end=tl_info.get("ending_start"))
+        if len(auto_shots) >= 2:
+            LOGGER.info("Parser", f"FCPXML 仅含单个整段镜头，已自动通过画面转场检测切分为 {len(auto_shots)} 个镜头")
+            shots = auto_shots
     if not shots:
         shots = [{
             "id": "shot_01",
@@ -324,9 +331,6 @@ def load_project_bundle(video_path: str, timeline_path: str, table_path: str, fo
     proj_id = uuid.uuid4().hex[:10]
     draft_key = compute_draft_key(video_path, timeline_path, table_path)
     thumb_dir = str(THUMBS_DIR / draft_key)
-    thumbs = extract_shot_thumbnails(video_path, shots, thumb_dir)
-    for sh in shots:
-        sh["thumb_url"] = f"/api/file?path={thumbs[sh['id']]}" if sh["id"] in thumbs else ""
 
     existing_draft = None if force_fresh else load_project_draft(draft_key)
     draft_restored = False
@@ -346,17 +350,26 @@ def load_project_bundle(video_path: str, timeline_path: str, table_path: str, fo
                 if "fade_out" in sv:
                     sub["fade_out"] = sv["fade_out"]
                 sub["overrides"] = sv.get("overrides", {})
-        saved_shots = {sh["id"]: sh for sh in existing_draft.get("shots", [])}
-        for sh in shots:
-            sv = saved_shots.get(sh["id"])
-            if sv:
-                sh["mode"] = sv.get("mode", sh["mode"])
-                sh["offset_x"] = sv.get("offset_x", sh["offset_x"])
-                sh["scale"] = sv.get("scale", sh["scale"])
+        saved_shot_list = existing_draft.get("shots", [])
+        if len(saved_shot_list) > 1 and len(saved_shot_list) != len(shots):
+            # Preserve user's custom manually-split or previously detected shots
+            shots = [dict(sh) for sh in saved_shot_list]
+        else:
+            saved_shots = {sh["id"]: sh for sh in saved_shot_list}
+            for sh in shots:
+                sv = saved_shots.get(sh["id"])
+                if sv:
+                    sh["mode"] = sv.get("mode", sh["mode"])
+                    sh["offset_x"] = sv.get("offset_x", sh["offset_x"])
+                    sh["scale"] = sv.get("scale", sh["scale"])
         if existing_draft.get("ending_start") is not None:
             tl_info["ending_start"] = existing_draft["ending_start"]
         _mark_concurrent_groups(aligned_subs)
         draft_restored = True
+
+    thumbs = extract_shot_thumbnails(video_path, shots, thumb_dir)
+    for sh in shots:
+        sh["thumb_url"] = f"/api/file?path={thumbs[sh['id']]}" if sh["id"] in thumbs else ""
 
     risk = analyze_project_risks(aligned_subs, STATE.settings["fonts"], STATE.measurer)
     base_name = (existing_draft.get("base_name") if existing_draft and existing_draft.get("base_name") else None) or derive_base_name(video_path, tbl_info.get("sku", ""), tl_info.get("project_name", ""))
@@ -873,6 +886,69 @@ class StudioHandler(BaseHTTPRequestHandler):
                             break
                     saved_at = STATE.persist_session()
                     self._send_json({"shots": proj["shots"], "saved_at": saved_at, "undo": STATE.undo_meta()})
+                return
+
+            if p == "/api/project/detect-shots":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    vpath = proj["video"]["path"]
+                    vdur = float(proj["video"]["duration"])
+                    end_st = proj.get("timeline", {}).get("ending_start")
+                    dkey = proj.get("draft_key") or "default"
+                threshold = float(body.get("threshold", 0.28))
+                detected = detect_scene_shots(vpath, vdur, max_end=end_st, threshold=threshold)
+                if len(detected) < 2:
+                    # Try slightly more sensitive threshold once
+                    detected = detect_scene_shots(vpath, vdur, max_end=end_st, threshold=0.20)
+                if len(detected) < 2:
+                    raise ValueError("未检测到明显的画面转场切点（可用「✂ 拆分镜头」在任意时间点手动拆分）")
+                thumb_dir = str(THUMBS_DIR / dkey)
+                thumbs = extract_shot_thumbnails(vpath, detected, thumb_dir)
+                for sh in detected:
+                    sh["thumb_url"] = f"/api/file?path={thumbs[sh['id']]}" if sh["id"] in thumbs else ""
+                with STATE.lock:
+                    STATE.push_undo(f"自动识别 {len(detected)} 个镜头")
+                    STATE.current_project["shots"] = detected
+                    saved_at = STATE.persist_session()
+                    self._send_json({"shots": detected, "saved_at": saved_at, "undo": STATE.undo_meta()})
+                return
+
+            if p == "/api/project/split-shot":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    ts = round(float(body.get("timestamp", 0.0)), 3)
+                    shots_cur = list(proj["shots"])
+                    target_idx = None
+                    for i, sh in enumerate(shots_cur):
+                        if sh["start"] + 0.25 < ts < sh["end"] - 0.25:
+                            target_idx = i
+                            break
+                    if target_idx is None:
+                        raise ValueError("请先拖动预览进度条到某个镜头中间位置（距首尾至少 0.25 秒）再拆分")
+                    STATE.push_undo(f"在 {ts:.1f}s 拆分镜头")
+                    orig = shots_cur[target_idx]
+                    left_sh = dict(orig, end=ts, duration=round(ts - orig["start"], 3))
+                    right_sh = dict(orig, start=ts, duration=round(orig["end"] - ts, 3))
+                    new_shots = shots_cur[:target_idx] + [left_sh, right_sh] + shots_cur[target_idx + 1:]
+                    for idx, sh in enumerate(new_shots, 1):
+                        sh["id"] = f"shot_{idx:02d}"
+                        sh["index"] = idx
+                        if not sh.get("name") or sh["name"].startswith(("镜头 ", "自动识镜头 ", "全片")):
+                            sh["name"] = f"镜头 {idx}"
+                    vpath = proj["video"]["path"]
+                    dkey = proj.get("draft_key") or "default"
+                thumb_dir = str(THUMBS_DIR / dkey)
+                thumbs = extract_shot_thumbnails(vpath, new_shots, thumb_dir)
+                for sh in new_shots:
+                    sh["thumb_url"] = f"/api/file?path={thumbs[sh['id']]}" if sh["id"] in thumbs else ""
+                with STATE.lock:
+                    STATE.current_project["shots"] = new_shots
+                    saved_at = STATE.persist_session()
+                    self._send_json({"shots": new_shots, "active_shot_id": new_shots[target_idx + 1]["id"], "saved_at": saved_at, "undo": STATE.undo_meta()})
                 return
 
             if p == "/api/project/undo":
