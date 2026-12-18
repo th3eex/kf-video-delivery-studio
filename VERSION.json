@@ -1,10 +1,18 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.2.1",
-  "build": "20261218.18",
+  "version": "1.2.2",
+  "build": "20261218.19",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.2.2",
+      "date": "2026-12-18",
+      "highlights": [
+        "修复「交付与渲染」页中折叠卡片被纵向 Flex 容器压缩导致底部版本（如 D. 9:16 竖屏纯净版）显示不全的问题，并增加底部滚动留白",
+        "升级折叠面板箭头为高清晰矢量图标，展开/收起状态更直观"
+      ]
+    },
     {
       "version": "1.2.1",
       "date": "2026-12-18",
