@@ -1020,7 +1020,7 @@ function renderUpdateBox(info = state.latestUpdate) {
   const subEl = $("#update-status-sub");
   const installBtn = $("#btn-install-update");
   const notesEl = $("#update-remote-notes");
-  const pill = $("#version-pill");
+  const pill = $("#btn-open-version");
   const pillLbl = $("#sidebar-update-label");
 
   const repoConfigured = Boolean((state.settings?.update_repo_url || "").trim());
@@ -1121,7 +1121,7 @@ async function runCheckUpdate(silent = false) {
     return;
   }
   const btn = $("#btn-check-update");
-  const sideBtn = $("#btn-sidebar-check-update");
+  const sideBtn = $("#btn-open-version");
   const sideLbl = $("#sidebar-update-label");
   if (btn) {
     btn.disabled = true;
@@ -1586,14 +1586,17 @@ function bindEvents() {
     }
   };
 
-  $("#btn-open-version").onclick = openVersionModal;
-  $("#btn-sidebar-check-update").onclick = () => runCheckUpdate(false);
+  $("#btn-open-version").onclick = () => runCheckUpdate(false);
   $("#btn-close-version").onclick = () => $("#version-modal").classList.add("hidden");
   $("#btn-ver-ok").onclick = () => $("#version-modal").classList.add("hidden");
   $("#btn-check-update").onclick = () => runCheckUpdate(false);
   $("#btn-install-update").onclick = startInstallUpdate;
   $("#btn-close-upd-res").onclick = () => $("#update-result-modal").classList.add("hidden");
   $("#btn-upd-res-close").onclick = () => $("#update-result-modal").classList.add("hidden");
+  $("#btn-upd-res-changelog").onclick = () => {
+    $("#update-result-modal").classList.add("hidden");
+    openVersionModal();
+  };
   $("#btn-upd-res-retry").onclick = () => {
     $("#update-result-modal").classList.add("hidden");
     runCheckUpdate(false);

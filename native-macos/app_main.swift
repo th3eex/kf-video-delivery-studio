@@ -26,10 +26,11 @@ class DropEnabledWebView: WKWebView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        // Allow native window drag from the top 34px titlebar strip even before JS loads
+        // Allow native window drag from the top 34px titlebar strip even before JS loads.
+        // Note: WKWebView uses flipped coordinates (y=0 at top), so check `isFlipped`!
         let pt = convert(event.locationInWindow, from: nil)
-        let fromTop = bounds.height - pt.y
-        if fromTop <= 34 && pt.x >= 76 && pt.x <= 214 {
+        let fromTop = isFlipped ? pt.y : (bounds.height - pt.y)
+        if fromTop >= 0 && fromTop <= 34 && pt.x >= 76 && pt.x <= 214 {
             window?.performDrag(with: event)
             return
         }

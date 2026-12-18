@@ -53,15 +53,10 @@
           <span class="nav-icon">⚙</span>
           <span class="nav-label">偏好设置</span>
         </button>
-        <div id="version-pill" class="version-pill">
-          <button id="btn-open-version" class="version-pill-ver" title="查看版本信息与更新日志">
-            <span id="sidebar-version-text">v1.1.2</span>
-          </button>
-          <span class="version-pill-sep" aria-hidden="true"></span>
-          <button id="btn-sidebar-check-update" class="version-pill-upd" title="立即检查线上新版本">
-            <span id="sidebar-update-label">检查更新</span>
-          </button>
-        </div>
+        <button id="btn-open-version" class="version-pill" title="点击检查线上新版本">
+          <span id="sidebar-version-text">v1.1.3</span>
+          <span id="sidebar-update-label" class="version-link">检查更新</span>
+        </button>
       </div>
     </aside>
 
@@ -555,6 +550,7 @@
         </div>
       </div>
       <div class="modal-foot">
+        <button id="btn-upd-res-changelog" class="btn btn-ghost btn-sm" style="margin-right:auto">查看更新日志</button>
         <button id="btn-upd-res-retry" class="btn btn-secondary btn-sm hidden">重试检查</button>
         <button id="btn-upd-res-close" class="btn btn-ghost btn-sm">知道了</button>
         <button id="btn-upd-res-install" class="btn btn-primary btn-sm hidden">立即一键更新</button>

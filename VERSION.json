@@ -1,10 +1,18 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.2",
-  "build": "20261218.4",
+  "version": "1.1.3",
+  "build": "20261218.5",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.3",
+      "date": "2026-12-18",
+      "highlights": [
+        "修复 macOS WKWebView 坐标系翻转导致左下角「检查更新」区域点击被窗口拖拽吞掉的底层 Bug",
+        "将左下角版本号与「检查更新」合并为单个统一按钮，点击任意位置直接检测并弹出更新结果弹窗（附带「查看更新日志」快捷入口）"
+      ]
+    },
     {
       "version": "1.1.2",
       "date": "2026-12-18",
