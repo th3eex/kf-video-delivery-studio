@@ -1,10 +1,17 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.5",
-  "build": "20261218.7",
+  "version": "1.1.6",
+  "build": "20261218.8",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.6",
+      "date": "2026-12-18",
+      "highlights": [
+        "修复内置 FFmpeg 9.1 移除旧参数 -filter_complex_script 导致渲染报错的问题，改用全版本通用 -filter_complex 并通过实机渲染验证"
+      ]
+    },
     {
       "version": "1.1.5",
       "date": "2026-12-18",

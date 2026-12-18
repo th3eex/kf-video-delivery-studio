@@ -795,9 +795,7 @@ def render_preset_video(
             else:
                 fparts.append(f"[0:a]aresample=48000[a_final]")
 
-        filter_script_path = os.path.join(tmp_dir, "filtergraph.txt")
-        with open(filter_script_path, "w", encoding="utf-8") as ff:
-            ff.write(";\n".join(fparts))
+        filter_graph_str = ";".join(fparts)
 
         target_v_kbps = _compute_target_bitrate_kbps(preset, total_dur, audio_kbps=160)
         use_hw = bool(settings.get("use_hw_accel", True))
@@ -826,7 +824,7 @@ def render_preset_video(
             cmd = [
                 ffmpeg, "-y",
                 *inputs,
-                "-filter_complex_script", filter_script_path,
+                "-filter_complex", filter_graph_str,
                 "-map", "[v_final]",
             ]
             if has_audio:

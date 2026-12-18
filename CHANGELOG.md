@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## v1.1.6 (2026-12-18 · Build 20261218.8)
+
+- 修复内置静态 FFmpeg 9.1 移除已废弃参数 `-filter_complex_script` 导致的批量渲染失败，全面改用兼容 FFmpeg 4~9+ 的 `-filter_complex` 并完成实机渲染验证。
+
 ## v1.1.5 (2026-12-18 · Build 20261218.7)
 
 - 修复公司/代理共享出口 IP 频繁请求 `api.github.com` 触发 HTTP 403 限流的问题：公开仓库默认优先走 GitHub Release 静态 CDN 直链（`releases/latest/download/latest.json`），零限流、无需填写 Token。
