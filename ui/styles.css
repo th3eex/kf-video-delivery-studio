@@ -228,6 +228,22 @@ input:focus, textarea:focus, select:focus {
 }
 .update-title { font-size: 12.5px; font-weight: 700; }
 .update-progress { display: flex; flex-direction: column; gap: 5px; }
+.modal-card.modal-update-result { width: 450px; }
+.upd-res-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.upd-res-icon.ok { background: var(--ok-soft); color: var(--ok); }
+.upd-res-icon.update { background: var(--accent-soft); color: var(--accent); }
+.upd-res-icon.error { background: var(--err-soft); color: var(--err); }
+.upd-res-desc { font-size: 13px; color: var(--text); line-height: 1.55; }
 .brand-name { font-weight: 700; font-size: 13.5px; letter-spacing: -0.2px; }
 .brand-sub { font-size: 11px; color: var(--text-2); }
 

@@ -1060,12 +1060,63 @@ function renderUpdateBox(info = state.latestUpdate) {
   }
 }
 
+function showUpdateResultModal(mode, info = null, errorMsg = "") {
+  const modal = $("#update-result-modal");
+  const icon = $("#upd-res-icon");
+  const title = $("#upd-res-title");
+  const sub = $("#upd-res-sub");
+  const desc = $("#upd-res-desc");
+  const notes = $("#upd-res-notes");
+  const progWrap = $("#upd-res-progress-wrap");
+  const retryBtn = $("#btn-upd-res-retry");
+  const closeBtn = $("#btn-upd-res-close");
+  const installBtn = $("#btn-upd-res-install");
+
+  icon.className = "upd-res-icon";
+  progWrap.classList.add("hidden");
+  notes.classList.add("hidden");
+  retryBtn.classList.add("hidden");
+  installBtn.classList.add("hidden");
+  installBtn.disabled = false;
+  closeBtn.textContent = "知道了";
+
+  if (mode === "available" && info) {
+    icon.classList.add("update");
+    icon.textContent = "↑";
+    title.textContent = `发现新版本 v${info.remote_version}`;
+    const sz = info.asset_size_mb ? ` · ${info.asset_size_mb} MB` : "";
+    sub.textContent = `当前 v${info.local_version} → 最新 v${info.remote_version}${sz}`;
+    desc.textContent = "检测到线上有新的正式版本发布，更新将自动保留您的品牌素材、个人设置与校对草稿：";
+    if (info.changelog && info.changelog.length) {
+      notes.innerHTML = info.changelog.map((x) => `<li>${escapeHtml(x)}</li>`).join("");
+      notes.classList.remove("hidden");
+    }
+    closeBtn.textContent = "稍后再说";
+    if (info.download_url) installBtn.classList.remove("hidden");
+  } else if (mode === "latest" && info) {
+    icon.classList.add("ok");
+    icon.textContent = "✓";
+    title.textContent = "当前已是最新版本";
+    sub.textContent = `v${info.local_version} · 已连接 ${(info.provider || "github").toUpperCase()}`;
+    desc.textContent = `您的软件已是最新正式版本（v${info.remote_version}），暂无需要安装的新更新。`;
+  } else {
+    icon.classList.add("error");
+    icon.textContent = "!";
+    title.textContent = "检查更新失败";
+    sub.textContent = (state.settings?.update_repo_url || "未配置更新源");
+    desc.textContent = errorMsg || "无法连接到更新服务器，请检查网络或代理设置后重试。";
+    retryBtn.classList.remove("hidden");
+  }
+
+  modal.classList.remove("hidden");
+}
+
 async function runCheckUpdate(silent = false) {
   const repoUrl = (state.settings?.update_repo_url || "").trim();
   if (!repoUrl) {
     if (!silent) {
-      showToast("请先在「偏好设置」中填写 Gitee 或 GitHub 仓库地址", 3500);
       renderUpdateBox(null);
+      showUpdateResultModal("error", null, "尚未配置 Gitee / GitHub 更新仓库地址，请先在左下角「偏好设置」中填写。");
     }
     return;
   }
@@ -1079,12 +1130,13 @@ async function runCheckUpdate(silent = false) {
     state.latestUpdate = update;
     renderUpdateBox(update);
     if (update.has_update) {
-      showToast(`发现新版本 v${update.remote_version}，可点击左下角一键更新`, 4500);
+      // Always notify via modal when a newer version is found (both silent startup & manual click)
+      showUpdateResultModal("available", update);
     } else if (!silent) {
-      showToast(`当前 v${update.local_version} 已是最新版本`);
+      showUpdateResultModal("latest", update);
     }
   } catch (e) {
-    if (!silent) showToast("检查更新失败: " + e.message, 4000);
+    if (!silent) showUpdateResultModal("error", null, e.message);
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -1095,16 +1147,17 @@ async function runCheckUpdate(silent = false) {
 
 async function startInstallUpdate() {
   if (!state.latestUpdate?.download_url) return;
-  const installBtn = $("#btn-install-update");
+  const installBtns = [$("#btn-install-update"), $("#btn-upd-res-install")].filter(Boolean);
   const checkBtn = $("#btn-check-update");
-  const progWrap = $("#update-progress-wrap");
-  const progFill = $("#update-progress-fill");
-  const progMsg = $("#update-progress-msg");
-  installBtn.disabled = true;
-  checkBtn.disabled = true;
-  progWrap.classList.remove("hidden");
-  progFill.style.width = "4%";
-  progMsg.textContent = "正在启动在线下载...";
+  const progWraps = [$("#update-progress-wrap"), $("#upd-res-progress-wrap")].filter(Boolean);
+  const progFills = [$("#update-progress-fill"), $("#upd-res-progress-fill")].filter(Boolean);
+  const progMsgs = [$("#update-progress-msg"), $("#upd-res-progress-msg")].filter(Boolean);
+
+  installBtns.forEach((b) => (b.disabled = true));
+  if (checkBtn) checkBtn.disabled = true;
+  progWraps.forEach((w) => w.classList.remove("hidden"));
+  progFills.forEach((f) => { f.classList.remove("done", "failed"); f.style.width = "4%"; });
+  progMsgs.forEach((m) => (m.textContent = "正在启动在线下载..."));
 
   try {
     await api("/api/update/install", {
@@ -1115,26 +1168,26 @@ async function startInstallUpdate() {
     state.updatePollTimer = setInterval(async () => {
       try {
         const st = await api("/api/update/status");
-        progFill.style.width = `${st.progress || 0}%`;
-        progMsg.textContent = st.message || "";
+        progFills.forEach((f) => (f.style.width = `${st.progress || 0}%`));
+        progMsgs.forEach((m) => (m.textContent = st.message || ""));
         if (st.state === "ready_restart") {
           clearInterval(state.updatePollTimer);
-          progFill.classList.add("done");
+          progFills.forEach((f) => f.classList.add("done"));
           showToast("更新完成！正在自动重启软件...", 3000);
           setTimeout(() => callNative("relaunchApp", { app_bundle: st.app_bundle || "" }), 600);
         } else if (st.state === "error") {
           clearInterval(state.updatePollTimer);
-          progFill.classList.add("failed");
-          installBtn.disabled = false;
-          checkBtn.disabled = false;
+          progFills.forEach((f) => f.classList.add("failed"));
+          installBtns.forEach((b) => (b.disabled = false));
+          if (checkBtn) checkBtn.disabled = false;
           showToast("更新失败: " + st.message, 5000);
         }
       } catch (_) {}
     }, 450);
   } catch (e) {
-    installBtn.disabled = false;
-    checkBtn.disabled = false;
-    progMsg.textContent = "启动更新失败: " + e.message;
+    installBtns.forEach((b) => (b.disabled = false));
+    if (checkBtn) checkBtn.disabled = false;
+    progMsgs.forEach((m) => (m.textContent = "启动更新失败: " + e.message));
     showToast("更新失败: " + e.message, 4500);
   }
 }
@@ -1524,6 +1577,13 @@ function bindEvents() {
   $("#btn-ver-ok").onclick = () => $("#version-modal").classList.add("hidden");
   $("#btn-check-update").onclick = () => runCheckUpdate(false);
   $("#btn-install-update").onclick = startInstallUpdate;
+  $("#btn-close-upd-res").onclick = () => $("#update-result-modal").classList.add("hidden");
+  $("#btn-upd-res-close").onclick = () => $("#update-result-modal").classList.add("hidden");
+  $("#btn-upd-res-retry").onclick = () => {
+    $("#update-result-modal").classList.add("hidden");
+    runCheckUpdate(false);
+  };
+  $("#btn-upd-res-install").onclick = startInstallUpdate;
   $("#btn-ver-open-logs").onclick = () => {
     $("#version-modal").classList.add("hidden");
     openLogsModal();

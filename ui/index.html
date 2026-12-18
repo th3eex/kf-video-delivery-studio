@@ -528,6 +528,35 @@
     </div>
   </div>
 
+  <!-- Update Check Result Modal -->
+  <div id="update-result-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-update-result">
+      <div class="modal-head">
+        <div class="modal-title-group">
+          <span id="upd-res-icon" class="upd-res-icon">✓</span>
+          <div>
+            <h3 id="upd-res-title">检查更新</h3>
+            <div id="upd-res-sub" class="muted-sm mono"></div>
+          </div>
+        </div>
+        <button id="btn-close-upd-res" class="btn btn-ghost btn-xs">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="upd-res-desc" class="upd-res-desc"></div>
+        <ul id="upd-res-notes" class="cl-items hidden"></ul>
+        <div id="upd-res-progress-wrap" class="update-progress hidden">
+          <div class="progress-track"><div id="upd-res-progress-fill" class="progress-fill" style="width:0%"></div></div>
+          <div id="upd-res-progress-msg" class="muted-sm">准备下载...</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-upd-res-retry" class="btn btn-secondary btn-sm hidden">重试检查</button>
+        <button id="btn-upd-res-close" class="btn btn-ghost btn-sm">知道了</button>
+        <button id="btn-upd-res-install" class="btn btn-primary btn-sm hidden">立即一键更新</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div id="toast" class="toast hidden"></div>
 
