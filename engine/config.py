@@ -349,6 +349,9 @@ def _default_output_root() -> str:
     return str(WORKSPACE_ROOT / "交付输出")
 
 
+DEFAULT_UPDATE_REPO = "https://github.com/th3eex/kf-video-delivery-studio"
+
+
 def load_settings() -> Dict[str, Any]:
     defaults = {
         "output_root": _default_output_root(),
@@ -357,7 +360,7 @@ def load_settings() -> Dict[str, Any]:
         "ai_badge_auto": True,
         "ending_fade_duration": 1.0,
         "ending_default_overlap": 1.48,
-        "update_repo_url": "",
+        "update_repo_url": DEFAULT_UPDATE_REPO,
         "update_token": "",
         "auto_check_update": True,
         "brand_assets": discover_default_brand_assets(),
@@ -367,10 +370,17 @@ def load_settings() -> Dict[str, Any]:
     if SETTINGS_FILE.exists():
         try:
             saved = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            # Shallow merge with deep merge for nested dicts so newly added keys always exist
+            # Shallow merge so newly added keys always exist, and populate default repo if still empty
+            changed = False
             for k, v in defaults.items():
                 if k not in saved:
                     saved[k] = v
+                    changed = True
+            if not (saved.get("update_repo_url") or "").strip():
+                saved["update_repo_url"] = DEFAULT_UPDATE_REPO
+                changed = True
+            if changed:
+                save_settings(saved)
             return saved
         except Exception:
             pass

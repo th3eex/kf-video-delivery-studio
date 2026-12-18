@@ -1,8 +1,9 @@
-"""End-to-end verification against the real K&F KF0104.0211.0010 sample project."""
+"""End-to-end verification script against a local sample project folder."""
 
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from engine.config import load_settings
 from engine.renderer import render_preset_video, render_preview_frame, write_qa_report_csv
 from engine.server import auto_detect_inputs, load_project_bundle
 
-OUT_DIR = Path("/Users/th3eex/.gemini/antigravity/brain/f9faa28c-d15e-49cb-9782-fd81c25f7246/scratch/e2e_test")
+OUT_DIR = Path(tempfile.gettempdir()) / "kf_delivery_e2e_test"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
