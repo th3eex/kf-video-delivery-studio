@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Optional
 ENGINE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = ENGINE_DIR.parent
 WORKSPACE_ROOT = PROJECT_ROOT.parent
+_emb_env = os.environ.get("KF_EMBEDDED_RESOURCES_ROOT", "").strip()
+EMBEDDED_RESOURCES_ROOT = Path(_emb_env) if (_emb_env and os.path.isdir(_emb_env)) else None
 def _resolve_app_data_dir() -> Path:
     preferred = Path.home() / "Library" / "Application Support" / "KFVideoDeliveryStudio"
     try:
@@ -36,8 +38,10 @@ THUMBS_DIR.mkdir(parents=True, exist_ok=True)
 
 def find_binary(name: str, extra_paths: Optional[List[str]] = None) -> str:
     candidates = list(extra_paths or [])
+    candidates.append(str(PROJECT_ROOT / "bin" / name))
+    if EMBEDDED_RESOURCES_ROOT:
+        candidates.append(str(EMBEDDED_RESOURCES_ROOT / "bin" / name))
     candidates.extend([
-        str(PROJECT_ROOT / "bin" / name),
         f"/opt/homebrew/bin/{name}",
         f"/usr/local/bin/{name}",
     ])
@@ -55,6 +59,8 @@ def discover_default_brand_assets() -> Dict[str, Any]:
         PROJECT_ROOT / "brand_assets" / "K&F中英文视频LOGO",
         PROJECT_ROOT.parent / "K&F中英文视频LOGO",
     ]
+    if EMBEDDED_RESOURCES_ROOT:
+        candidates.insert(1, EMBEDDED_RESOURCES_ROOT / "brand_assets" / "K&F中英文视频LOGO")
     brand_root = next((c for c in candidates if c.exists()), candidates[0])
 
     def pick(rel: str) -> str:
@@ -343,8 +349,9 @@ def default_fonts() -> Dict[str, Dict[str, Any]]:
 
 
 def _default_output_root() -> str:
-    # When running as a standalone shared .app (e.g. in /Applications), NEVER output inside the .app bundle!
-    if ".app/Contents/Resources" in str(PROJECT_ROOT):
+    # When running as a standalone shared .app (or live_app hot-update), NEVER output inside internal folders!
+    pr = str(PROJECT_ROOT)
+    if ".app/Contents/Resources" in pr or "Application Support/KFVideoDeliveryStudio" in pr:
         return str(Path.home() / "Desktop" / "K&F交付输出")
     return str(WORKSPACE_ROOT / "交付输出")
 

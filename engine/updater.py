@@ -16,14 +16,17 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .config import PROJECT_ROOT
+from .config import APP_DATA_DIR, PROJECT_ROOT
 from .logger import LOGGER, load_version_info
+
+LIVE_APP_DIR = APP_DATA_DIR / "live_app" / "kf-delivery-studio"
 
 
 def parse_semver(ver: str) -> Tuple[int, ...]:
@@ -42,11 +45,16 @@ def is_newer_version(remote_ver: str, local_ver: str) -> bool:
     return parse_semver(remote_ver) > parse_semver(local_ver)
 
 
-def _http_get_json(url: str, token: str = "", timeout: int = 12) -> Any:
+def _http_get_json(url: str, token: str = "", timeout: int = 12, bust_cache: bool = False) -> Any:
     headers = {
         "User-Agent": "KF-Video-Delivery-Studio-Updater/1.1",
         "Accept": "application/json",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
     }
+    if bust_cache:
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}_t={int(time.time())}"
     if token:
         if "gitee.com" in url:
             sep = "&" if "?" in url else "?"
@@ -141,7 +149,7 @@ def check_for_updates(repo_or_url: str, token: str = "") -> Dict[str, Any]:
         direct_manifest_url = f"https://github.com/{owner}/{repo}/releases/latest/download/latest.json"
         LOGGER.info("Updater", f"正在检查更新 (github-cdn): {direct_manifest_url}")
         try:
-            mf = _http_get_json(direct_manifest_url, token="", timeout=12)
+            mf = _http_get_json(direct_manifest_url, token="", timeout=12, bust_cache=True)
             remote_ver = str(mf.get("version", "")).lstrip("vV")
             if remote_ver:
                 asset_name = str(mf.get("asset_name", "")).strip()
@@ -273,6 +281,39 @@ def _copy_tree_replace(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst)
 
 
+def _is_dir_writable(path: Path) -> bool:
+    """True only when `path` is NOT inside a macOS App Translocation mount and actually accepts writes."""
+    if "/AppTranslocation/" in str(path):
+        return False
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".kf_write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _apply_inc_code_to_dir(inc_code: Path, tgt: Path) -> None:
+    tgt.mkdir(parents=True, exist_ok=True)
+    for sub_dir in ("engine", "ui"):
+        if (inc_code / sub_dir).is_dir():
+            _copy_tree_replace(inc_code / sub_dir, tgt / sub_dir)
+    # Merge `bin/` files individually so bundled standalone `ffmpeg` & `ffprobe` are ALWAYS preserved!
+    if (inc_code / "bin").is_dir():
+        tgt_bin = tgt / "bin"
+        tgt_bin.mkdir(parents=True, exist_ok=True)
+        for item in (inc_code / "bin").iterdir():
+            if item.is_file():
+                dst_item = tgt_bin / item.name
+                shutil.copy2(item, dst_item)
+                os.chmod(dst_item, 0o755)
+    for fn in ("VERSION.json", "CHANGELOG.md"):
+        if (inc_code / fn).is_file():
+            shutil.copy2(inc_code / fn, tgt / fn)
+
+
 def resolve_app_bundle_path() -> Optional[Path]:
     env_p = os.environ.get("KF_APP_BUNDLE_PATH", "").strip()
     if env_p and os.path.isdir(env_p) and env_p.endswith(".app"):
@@ -353,7 +394,8 @@ def download_and_install_update(
         inc_code = next((p for p in extract_dir.rglob("kf-delivery-studio") if (p / "engine" / "server.py").is_file()), None)
         full_app = next((p for p in extract_dir.rglob("*.app") if (p / "Contents" / "Info.plist").is_file()), None)
 
-        if full_app and app_bundle:
+        hot_reload = False
+        if full_app and app_bundle and _is_dir_writable(app_bundle.parent):
             # Preserve colleague's existing bundled brand_assets & standalone ffmpeg/ffprobe if absent in new app
             old_res = app_bundle / "Contents" / "Resources" / "kf-delivery-studio"
             new_res = full_app / "Contents" / "Resources" / "kf-delivery-studio"
@@ -384,59 +426,56 @@ def download_and_install_update(
                 raise
             installed_target = str(app_bundle)
         elif inc_code:
-            # Hot-swap into both embedded `.app/Contents/Resources/kf-delivery-studio` and active PROJECT_ROOT
-            targets: List[Path] = []
+            # Prefer writing directly into `.app` + active PROJECT_ROOT when writable;
+            # if running inside a read-only mount (e.g. macOS App Translocation), seamlessly
+            # install into user-writable `~/Library/Application Support/KFVideoDeliveryStudio/live_app/`!
+            candidates: List[Path] = []
             if app_bundle:
-                targets.append(app_bundle / "Contents" / "Resources" / "kf-delivery-studio")
-            if PROJECT_ROOT.exists() and (not targets or PROJECT_ROOT.resolve() != targets[0].resolve()):
-                targets.append(PROJECT_ROOT)
+                candidates.append(app_bundle / "Contents" / "Resources" / "kf-delivery-studio")
+            if PROJECT_ROOT.exists() and (not candidates or PROJECT_ROOT.resolve() != candidates[0].resolve()):
+                candidates.append(PROJECT_ROOT)
 
-            for tgt in targets:
-                tgt.mkdir(parents=True, exist_ok=True)
-                for sub_dir in ("engine", "ui"):
-                    if (inc_code / sub_dir).is_dir():
-                        _copy_tree_replace(inc_code / sub_dir, tgt / sub_dir)
-                # Merge `bin/` files individually so bundled standalone `ffmpeg` & `ffprobe` are ALWAYS preserved!
-                if (inc_code / "bin").is_dir():
-                    tgt_bin = tgt / "bin"
-                    tgt_bin.mkdir(parents=True, exist_ok=True)
-                    for item in (inc_code / "bin").iterdir():
-                        if item.is_file():
-                            dst_item = tgt_bin / item.name
-                            shutil.copy2(item, dst_item)
-                            os.chmod(dst_item, 0o755)
-                for fn in ("VERSION.json", "CHANGELOG.md"):
-                    if (inc_code / fn).is_file():
-                        shutil.copy2(inc_code / fn, tgt / fn)
+            writable_targets = [c for c in candidates if _is_dir_writable(c)]
+            if writable_targets:
+                for tgt in writable_targets:
+                    _apply_inc_code_to_dir(inc_code, tgt)
+                if LIVE_APP_DIR.exists() and LIVE_APP_DIR.resolve() not in {t.resolve() for t in writable_targets}:
+                    _apply_inc_code_to_dir(inc_code, LIVE_APP_DIR)
 
-            # Also update native host binary / Info.plist / AppIcon if bundled in the incremental zip
-            if app_bundle:
-                host_bin = next((p for p in extract_dir.rglob("KFVideoDeliveryStudio") if p.is_file()), None)
-                if host_bin:
-                    dst_bin = app_bundle / "Contents" / "MacOS" / "KFVideoDeliveryStudio"
-                    shutil.copy2(host_bin, dst_bin)
-                    os.chmod(dst_bin, 0o755)
-                plist_src = next((p for p in extract_dir.rglob("Info.plist") if p.is_file()), None)
-                if plist_src:
-                    shutil.copy2(plist_src, app_bundle / "Contents" / "Info.plist")
-                icns_src = next((p for p in extract_dir.rglob("AppIcon.icns") if p.is_file()), None)
-                if icns_src:
-                    shutil.copy2(icns_src, app_bundle / "Contents" / "Resources" / "AppIcon.icns")
-            installed_target = str(app_bundle or PROJECT_ROOT)
+                # Also update native host binary / Info.plist / AppIcon if app_bundle itself is writable
+                if app_bundle and _is_dir_writable(app_bundle / "Contents" / "MacOS"):
+                    host_bin = next((p for p in extract_dir.rglob("KFVideoDeliveryStudio") if p.is_file()), None)
+                    if host_bin:
+                        dst_bin = app_bundle / "Contents" / "MacOS" / "KFVideoDeliveryStudio"
+                        shutil.copy2(host_bin, dst_bin)
+                        os.chmod(dst_bin, 0o755)
+                    plist_src = next((p for p in extract_dir.rglob("Info.plist") if p.is_file()), None)
+                    if plist_src:
+                        shutil.copy2(plist_src, app_bundle / "Contents" / "Info.plist")
+                    icns_src = next((p for p in extract_dir.rglob("AppIcon.icns") if p.is_file()), None)
+                    if icns_src:
+                        shutil.copy2(icns_src, app_bundle / "Contents" / "Resources" / "AppIcon.icns")
+                installed_target = str(writable_targets[0])
+            else:
+                LOGGER.warn("Updater", f"检测到只读运行环境（如 App Translocation），自动切换至用户目录热更新: {LIVE_APP_DIR}")
+                _apply_inc_code_to_dir(inc_code, LIVE_APP_DIR)
+                hot_reload = True
+                installed_target = str(LIVE_APP_DIR)
         else:
             raise ValueError("更新包结构无效：未找到 .app 或 kf-delivery-studio 更新目录")
 
-        # Clear macOS quarantine attribute & refresh bundle timestamp
-        if app_bundle and app_bundle.exists():
+        # Clear macOS quarantine attribute & refresh bundle timestamp when writable
+        if app_bundle and app_bundle.exists() and not hot_reload and _is_dir_writable(app_bundle / "Contents"):
             subprocess.run(["xattr", "-cr", str(app_bundle)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["touch", str(app_bundle)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         emit("ready_restart", 100.0, "更新安装完成，正在重启软件...")
-        LOGGER.info("Updater", f"更新安装成功，目标路径: {installed_target}")
+        LOGGER.info("Updater", f"更新安装成功，目标路径: {installed_target} (hot_reload={hot_reload})")
         return {
             "ok": True,
             "installed_target": installed_target,
             "app_bundle": str(app_bundle) if app_bundle else "",
+            "hot_reload": hot_reload,
             "sha256": actual_sha,
         }
     finally:

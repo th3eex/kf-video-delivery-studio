@@ -59,19 +59,65 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
     var engineProcess: Process?
     var enginePort: Int = 0
 
+    func readVersionTuple(in dir: URL) -> [Int] {
+        let vf = dir.appendingPathComponent("VERSION.json")
+        guard let data = try? Data(contentsOf: vf),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ver = obj["version"] as? String else {
+            return [0, 0, 0]
+        }
+        let cleaned = ver.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            .components(separatedBy: "-").first ?? "0.0.0"
+        var parts = cleaned.split(separator: ".").map { Int($0) ?? 0 }
+        while parts.count < 3 { parts.append(0) }
+        return Array(parts.prefix(4))
+    }
+
+    func isNewerVersion(_ a: [Int], than b: [Int]) -> Bool {
+        let n = max(a.count, b.count)
+        for i in 0..<n {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv { return av > bv }
+        }
+        return false
+    }
+
+    func embeddedResourcesRoot() -> URL? {
+        guard let res = Bundle.main.resourceURL else { return nil }
+        let embedded = res.appendingPathComponent("kf-delivery-studio")
+        if FileManager.default.fileExists(atPath: embedded.appendingPathComponent("engine/server.py").path) {
+            return embedded
+        }
+        return nil
+    }
+
     func resolveProjectRoot() -> URL {
-        // When running inside `<Workspace>/K&F Video Delivery Studio.app/Contents/MacOS/...`,
-        // locate sibling `kf-delivery-studio/` directory; also check embedded Resources.
+        // 1. Dev workspace sibling `kf-delivery-studio/`
         let bundleURL = Bundle.main.bundleURL
         let sibling = bundleURL.deletingLastPathComponent().appendingPathComponent("kf-delivery-studio")
         if FileManager.default.fileExists(atPath: sibling.appendingPathComponent("engine/server.py").path) {
             return sibling
         }
-        if let res = Bundle.main.resourceURL {
-            let embedded = res.appendingPathComponent("kf-delivery-studio")
-            if FileManager.default.fileExists(atPath: embedded.appendingPathComponent("engine/server.py").path) {
-                return embedded
+        // 2. Compare user-space live hot-update dir vs embedded `.app` Resources; pick whichever is newer
+        let embedded = embeddedResourcesRoot()
+        let liveApp = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/KFVideoDeliveryStudio/live_app/kf-delivery-studio")
+        let hasLive = FileManager.default.fileExists(atPath: liveApp.appendingPathComponent("engine/server.py").path)
+        if hasLive {
+            if let emb = embedded {
+                let liveVer = readVersionTuple(in: liveApp)
+                let embVer = readVersionTuple(in: emb)
+                if isNewerVersion(liveVer, than: embVer) {
+                    return liveApp
+                }
+                return emb
             }
+            return liveApp
+        }
+        if let emb = embedded {
+            return emb
         }
         return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
     }
@@ -160,6 +206,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(basePath)"
         env["PYTHONUNBUFFERED"] = "1"
         env["KF_APP_BUNDLE_PATH"] = Bundle.main.bundlePath
+        if let emb = embeddedResourcesRoot() {
+            env["KF_EMBEDDED_RESOURCES_ROOT"] = emb.path
+        }
         proc.environment = env
 
         let outPipe = Pipe()
@@ -284,6 +333,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
             sendCallbackToJS(cbId: cbId, result: ["ok": true])
 
         case "relaunchApp":
+            let hotReload = (payload["hot_reload"] as? Bool) ?? false
+            let isTranslocated = Bundle.main.bundlePath.contains("/AppTranslocation/")
+            if hotReload || isTranslocated {
+                // App is running in a read-only mount (e.g. App Translocation):
+                // hot-restart the embedded Python engine in-process so it boots the newly installed live_app!
+                sendCallbackToJS(cbId: cbId, result: ["ok": true, "mode": "hot_reload"])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.stopEngineServer()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                        self?.startEngineServer()
+                    }
+                }
+                return
+            }
             let bundlePath = (payload["app_bundle"] as? String) ?? Bundle.main.bundlePath
             let targetPath = bundlePath.isEmpty ? Bundle.main.bundlePath : bundlePath
             let launcher = Process()

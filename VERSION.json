@@ -1,10 +1,18 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.7",
-  "build": "20261218.9",
+  "version": "1.1.8",
+  "build": "20261218.10",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.8",
+      "date": "2026-12-18",
+      "highlights": [
+        "彻底修复 macOS App Translocation（只读临时挂载）导致在线更新报 [Errno 30] Read-only file system 的问题：自动降级安装至用户可写目录并支持进程内无感热重启",
+        "为 GitHub CDN 更新检测请求增加 no-cache 与时间戳防缓存参数，避免公司代理或 CDN 节点缓存旧版本清单"
+      ]
+    },
     {
       "version": "1.1.7",
       "date": "2026-12-18",

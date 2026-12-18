@@ -1188,7 +1188,10 @@ async function startInstallUpdate() {
           clearInterval(state.updatePollTimer);
           progFills.forEach((f) => f.classList.add("done"));
           showToast("更新完成！正在自动重启软件...", 3000);
-          setTimeout(() => callNative("relaunchApp", { app_bundle: st.app_bundle || "" }), 600);
+          setTimeout(() => callNative("relaunchApp", {
+            app_bundle: st.app_bundle || "",
+            hot_reload: Boolean(st.hot_reload),
+          }), 600);
         } else if (st.state === "error") {
           clearInterval(state.updatePollTimer);
           progFills.forEach((f) => f.classList.add("failed"));

@@ -1103,6 +1103,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                                 "progress": 100.0,
                                 "message": "更新已安装完成，正在重启进入新版...",
                                 "app_bundle": res.get("app_bundle", ""),
+                                "hot_reload": bool(res.get("hot_reload", False)),
                             })
                     except Exception as e:
                         LOGGER.error("Updater", f"在线更新失败: {e}")

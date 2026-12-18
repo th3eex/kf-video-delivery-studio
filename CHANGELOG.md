@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## v1.1.8 (2026-12-18 · Build 20261218.10)
+
+- **彻底根治只读挂载更新失败 (`Errno 30`)**：当 `.app` 运行在 macOS App Translocation 或只读目录时，在线更新自动切换至用户可写目录 `~/Library/Application Support/KFVideoDeliveryStudio/live_app/` 并进程内热重启生效，同时自动继承 `.app` 内置的 FFmpeg 与品牌素材。
+- **防代理/CDN 缓存**：检查更新请求附带 `Cache-Control: no-cache` 与时间戳参数，确保新版本发布后立即可见。
+
 ## v1.1.7 (2026-12-18 · Build 20261218.9)
 
 - 人工校对台全套微调滑条（微调水平、微调垂直、字号微调、竖屏镜头水平焦点/自由缩放）支持**双击滑条或右侧数值**快速归零 / 恢复默认（0% / 100%）。
