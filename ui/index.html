@@ -53,10 +53,15 @@
           <span class="nav-icon">⚙</span>
           <span class="nav-label">偏好设置</span>
         </button>
-        <button id="btn-open-version" class="version-pill" title="查看版本信息、更新日志与在线检查更新">
-          <span id="sidebar-version-text">v1.1.0</span>
-          <span id="sidebar-update-label" class="version-link">检查更新</span>
-        </button>
+        <div id="version-pill" class="version-pill">
+          <button id="btn-open-version" class="version-pill-ver" title="查看版本信息与更新日志">
+            <span id="sidebar-version-text">v1.1.2</span>
+          </button>
+          <span class="version-pill-sep" aria-hidden="true"></span>
+          <button id="btn-sidebar-check-update" class="version-pill-upd" title="立即检查线上新版本">
+            <span id="sidebar-update-label">检查更新</span>
+          </button>
+        </div>
       </div>
     </aside>
 

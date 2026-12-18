@@ -1,10 +1,17 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.1.1",
-  "build": "20261218.3",
+  "version": "1.1.2",
+  "build": "20261218.4",
   "release_date": "2026-12-18",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.1.2",
+      "date": "2026-12-18",
+      "highlights": [
+        "优化左下角版本条交互：左侧版本号独立点击查看更新日志，右侧「检查更新」直接触发在线检测并弹出结果弹窗，无需二次进入"
+      ]
+    },
     {
       "version": "1.1.1",
       "date": "2026-12-18",

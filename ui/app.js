@@ -1020,7 +1020,7 @@ function renderUpdateBox(info = state.latestUpdate) {
   const subEl = $("#update-status-sub");
   const installBtn = $("#btn-install-update");
   const notesEl = $("#update-remote-notes");
-  const pill = $("#btn-open-version");
+  const pill = $("#version-pill");
   const pillLbl = $("#sidebar-update-label");
 
   const repoConfigured = Boolean((state.settings?.update_repo_url || "").trim());
@@ -1121,9 +1121,15 @@ async function runCheckUpdate(silent = false) {
     return;
   }
   const btn = $("#btn-check-update");
+  const sideBtn = $("#btn-sidebar-check-update");
+  const sideLbl = $("#sidebar-update-label");
   if (btn) {
     btn.disabled = true;
     btn.textContent = "检查中...";
+  }
+  if (!silent && sideBtn) {
+    sideBtn.disabled = true;
+    if (sideLbl) sideLbl.textContent = "检查中...";
   }
   try {
     const { update } = await api("/api/update/check", {});
@@ -1141,6 +1147,14 @@ async function runCheckUpdate(silent = false) {
     if (btn) {
       btn.disabled = false;
       btn.textContent = "检查更新";
+    }
+    if (sideBtn) {
+      sideBtn.disabled = false;
+      if (sideLbl) {
+        sideLbl.textContent = state.latestUpdate?.has_update
+          ? `新版 v${state.latestUpdate.remote_version}`
+          : "检查更新";
+      }
     }
   }
 }
@@ -1573,6 +1587,7 @@ function bindEvents() {
   };
 
   $("#btn-open-version").onclick = openVersionModal;
+  $("#btn-sidebar-check-update").onclick = () => runCheckUpdate(false);
   $("#btn-close-version").onclick = () => $("#version-modal").classList.add("hidden");
   $("#btn-ver-ok").onclick = () => $("#version-modal").classList.add("hidden");
   $("#btn-check-update").onclick = () => runCheckUpdate(false);
