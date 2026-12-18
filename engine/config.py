@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -10,7 +11,13 @@ ENGINE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = ENGINE_DIR.parent
 WORKSPACE_ROOT = PROJECT_ROOT.parent
 _emb_env = os.environ.get("KF_EMBEDDED_RESOURCES_ROOT", "").strip()
-EMBEDDED_RESOURCES_ROOT = Path(_emb_env) if (_emb_env and os.path.isdir(_emb_env)) else None
+_bundle_env = os.environ.get("KF_APP_BUNDLE_PATH", "").strip()
+if _emb_env and os.path.isdir(_emb_env):
+    EMBEDDED_RESOURCES_ROOT = Path(_emb_env)
+elif _bundle_env and os.path.isdir(os.path.join(_bundle_env, "Contents", "Resources", "kf-delivery-studio")):
+    EMBEDDED_RESOURCES_ROOT = Path(_bundle_env) / "Contents" / "Resources" / "kf-delivery-studio"
+else:
+    EMBEDDED_RESOURCES_ROOT = None
 def _resolve_app_data_dir() -> Path:
     preferred = Path.home() / "Library" / "Application Support" / "KFVideoDeliveryStudio"
     try:
@@ -61,11 +68,23 @@ def discover_default_brand_assets() -> Dict[str, Any]:
     ]
     if EMBEDDED_RESOURCES_ROOT:
         candidates.insert(1, EMBEDDED_RESOURCES_ROOT / "brand_assets" / "K&F中英文视频LOGO")
-    brand_root = next((c for c in candidates if c.exists()), candidates[0])
+
+    brand_root = next((c for c in candidates if c.is_dir()), candidates[0])
+
+    # Build Unicode-normalized (NFC + lowercase) filename lookup index for macOS APFS/HFS+ resilience
+    norm_index: Dict[str, str] = {}
+    if brand_root.is_dir():
+        for fp in brand_root.rglob("*"):
+            if fp.is_file() and not fp.name.startswith("."):
+                k_name = unicodedata.normalize("NFC", fp.name).lower()
+                norm_index[k_name] = str(fp)
 
     def pick(rel: str) -> str:
         p = brand_root / rel
-        return str(p) if p.exists() else ""
+        if p.is_file():
+            return str(p)
+        target_name = unicodedata.normalize("NFC", Path(rel).name).lower()
+        return norm_index.get(target_name, "")
 
     return {
         "slots": {
@@ -359,6 +378,55 @@ def _default_output_root() -> str:
 DEFAULT_UPDATE_REPO = "https://github.com/th3eex/kf-video-delivery-studio"
 
 
+def _is_valid_asset_file(path: Any) -> bool:
+    if not isinstance(path, str):
+        return False
+    p = path.strip()
+    if not p or "/AppTranslocation/" in p:
+        return False
+    return os.path.isfile(p)
+
+
+def _heal_brand_assets(saved: Dict[str, Any], fresh: Dict[str, Any]) -> bool:
+    """Auto-repair missing, empty, moved, or AppTranslocation brand asset paths from bundled defaults."""
+    changed = False
+    ba = saved.get("brand_assets")
+    if not isinstance(ba, dict):
+        saved["brand_assets"] = fresh
+        return True
+
+    slots = ba.get("slots")
+    if not isinstance(slots, dict):
+        ba["slots"] = fresh.get("slots", {})
+        changed = True
+    else:
+        for slot_id, def_slot in (fresh.get("slots") or {}).items():
+            cur_slot = slots.get(slot_id)
+            if not isinstance(cur_slot, dict):
+                slots[slot_id] = dict(def_slot)
+                changed = True
+                continue
+            if not cur_slot.get("label"):
+                cur_slot["label"] = def_slot.get("label", slot_id)
+                changed = True
+            for field in ("watermark", "ending"):
+                if not _is_valid_asset_file(cur_slot.get(field)) and _is_valid_asset_file(def_slot.get(field)):
+                    cur_slot[field] = def_slot[field]
+                    changed = True
+
+    ai_badges = ba.get("ai_badges")
+    if not isinstance(ai_badges, dict):
+        ba["ai_badges"] = fresh.get("ai_badges", {})
+        changed = True
+    else:
+        for ratio, def_path in (fresh.get("ai_badges") or {}).items():
+            if not _is_valid_asset_file(ai_badges.get(ratio)) and _is_valid_asset_file(def_path):
+                ai_badges[ratio] = def_path
+                changed = True
+
+    return changed
+
+
 def load_settings() -> Dict[str, Any]:
     defaults = {
         "output_root": _default_output_root(),
@@ -385,6 +453,13 @@ def load_settings() -> Dict[str, Any]:
                     changed = True
             if not (saved.get("update_repo_url") or "").strip():
                 saved["update_repo_url"] = DEFAULT_UPDATE_REPO
+                changed = True
+            # Auto-heal empty/stale/AppTranslocation output_root or brand asset paths (watermarks, endings, AI badges)
+            cur_out = str(saved.get("output_root") or "")
+            if not cur_out or "/AppTranslocation/" in cur_out or ".app/Contents/Resources" in cur_out:
+                saved["output_root"] = defaults["output_root"]
+                changed = True
+            if _heal_brand_assets(saved, defaults["brand_assets"]):
                 changed = True
             if changed:
                 save_settings(saved)
