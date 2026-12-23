@@ -17,13 +17,23 @@ from typing import Any, Dict, List, Tuple
 TARGET_LANGS = ["CN", "US", "DE", "JP", "ES", "IT", "FR"]
 
 HEADER_ALIASES = {
-    "CN": ["cn", "zh", "中文", "中文解说", "中文文案", "中文字幕", "简体中文"],
-    "US": ["us", "en", "eng", "english", "英文", "英语"],
-    "DE": ["de", "deu", "ger", "german", "德文", "德语"],
-    "JP": ["jp", "ja", "jpn", "japanese", "日文", "日语"],
-    "ES": ["es", "esp", "spanish", "西文", "西语", "西班牙语"],
-    "IT": ["it", "ita", "italian", "意文", "意语", "意大利语"],
-    "FR": ["fr", "fra", "french", "法文", "法语"],
+    "CN": ["cn", "zh", "zh-cn", "chinese", "中文", "中文解说", "中文文案", "中文字幕", "简体中文", "繁体中文", "繁體中文", "汉语", "漢語"],
+    "US": ["us", "en", "en-us", "en-gb", "uk", "eng", "english", "英文", "英语", "英語", "美语"],
+    "DE": ["de", "deu", "ger", "german", "deutsch", "德文", "德语", "德語"],
+    "JP": ["jp", "ja", "jpn", "japanese", "日本語", "日本语", "日文", "日语", "日語", "にほんご"],
+    "ES": ["es", "esp", "spa", "spanish", "español", "espanol", "西文", "西语", "西語", "西班牙语", "西班牙語"],
+    "IT": ["it", "ita", "italian", "italiano", "意文", "意语", "意語", "意大利语", "義大利語"],
+    "FR": ["fr", "fra", "fre", "french", "français", "francais", "法文", "法语", "法語"],
+}
+
+SHORT_ASCII_CODES = {
+    "cn": "CN", "zh": "CN", "zh-cn": "CN",
+    "us": "US", "en": "US", "en-us": "US", "en-gb": "US", "uk": "US", "eng": "US",
+    "de": "DE", "deu": "DE", "ger": "DE",
+    "jp": "JP", "ja": "JP", "jpn": "JP",
+    "es": "ES", "esp": "ES", "spa": "ES",
+    "it": "IT", "ita": "IT",
+    "fr": "FR", "fra": "FR", "fre": "FR",
 }
 
 
@@ -37,15 +47,21 @@ def _match_lang_col(cell: str) -> str:
     if not raw:
         return ""
     first_line = raw.splitlines()[0].strip().lower()
+
+    # 1. Check explicit ISO/language codes inside parentheses first, e.g. "日本語 (JP)", "English (EN)"
+    for m in re.findall(r"[（(]\s*([a-z0-9_-]{2,6})\s*[)）]", first_line):
+        if m in SHORT_ASCII_CODES:
+            return SHORT_ASCII_CODES[m]
+
     cleaned = re.sub(r"[（(].*?[)）]", "", first_line).strip()
     for lang, aliases in HEADER_ALIASES.items():
         if cleaned in aliases or first_line in aliases:
             return lang
         for al in aliases:
             if len(al) >= 2 and (cleaned.startswith(al) or al in cleaned):
-                # Prevent false positive like "content" matching "cn"
-                if al in ("cn", "zh", "us", "en", "de", "jp", "ja", "es", "it", "fr"):
-                    if re.fullmatch(rf"{al}(\b|[^a-z])*", cleaned):
+                # Prevent false positive like "content" matching "cn" or "description" matching "de"
+                if al in SHORT_ASCII_CODES:
+                    if re.fullmatch(rf"{re.escape(al)}(\b|[^a-z])*", cleaned):
                         return lang
                 else:
                     return lang

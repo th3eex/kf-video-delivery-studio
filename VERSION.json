@@ -1,10 +1,17 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.2.3",
-  "build": "20261218.20",
-  "release_date": "2026-12-18",
+  "version": "1.2.4",
+  "build": "20261223.1",
+  "release_date": "2026-12-23",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.2.4",
+      "date": "2026-12-23",
+      "highlights": [
+        "修复字幕需求表中日语表头为「日本語 (JP)」时无法识别日语列的问题：新增对括号内语种代码 (JP)/(EN)/(DE)/(ES)/(IT)/(FR)/(CN) 的优先识别，并补全「日本語」「繁體中文」「Deutsch」「Español」「Italiano」「Français」等母语表头别名"
+      ]
+    },
     {
       "version": "1.2.3",
       "date": "2026-12-18",
