@@ -251,7 +251,10 @@
         <div id="review-body" class="review-layout hidden">
           <!-- Top Risk Radar & Language Tabs -->
           <div class="review-toolbar card">
-            <div class="lang-tabs" id="review-lang-tabs"></div>
+            <div class="lang-tabs-group">
+              <div class="lang-tabs" id="review-lang-tabs"></div>
+              <button id="btn-refresh-table" class="btn btn-secondary btn-xs btn-refresh-table" title="无损重新读取字幕表并刷新译文（100% 保留已调排版、时间点、镜头与已改文案；按住 Shift 点击可强制用表格覆盖当前语种手改文案）">↻ 刷新译文</button>
+            </div>
             <div class="review-filters">
               <div class="undo-group">
                 <button id="btn-undo" class="btn btn-secondary btn-sm" disabled title="撤销上一步校对操作 (Cmd+Z)">↩ 撤销</button>

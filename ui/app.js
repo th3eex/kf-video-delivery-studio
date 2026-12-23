@@ -1893,6 +1893,37 @@ function bindEvents() {
     showToast(`已导出校对后字幕表：${basename(res.path)}`);
     openInFinder(res.path);
   };
+  $("#btn-refresh-table").onclick = async (ev) => {
+    if (!state.project) return;
+    const btn = $("#btn-refresh-table");
+    const overwrite = Boolean(ev.shiftKey);
+    btn.disabled = true;
+    btn.textContent = "刷新中...";
+    try {
+      const res = await api("/api/project/refresh-table", {
+        lang: state.reviewLang,
+        overwrite_manual: overwrite,
+      });
+      state.project = res.project;
+      if (res.saved_at) markAutoSaved(res.saved_at);
+      updateUndoButtons(res.undo);
+      renderProjectSummary();
+      renderReviewStage();
+      requestPreview(true);
+      const langsTxt = (res.detected_langs || []).join("/");
+      showToast(
+        res.updated_cells > 0
+          ? `✓ 已无损刷新字幕表（识别 ${langsTxt}，更新 ${res.updated_cells} 处译文 · 排版与镜头已完整保留）`
+          : `字幕表已是最新（识别 ${langsTxt}，无新增改动）`,
+        3600
+      );
+    } catch (e) {
+      showToast("刷新字幕表失败: " + e.message, 4000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "↻ 刷新译文";
+    }
+  };
 
   let editDebounce = null;
   const triggerSubSave = (includeText = false) => {

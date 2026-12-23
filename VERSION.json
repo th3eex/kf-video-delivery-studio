@@ -1,10 +1,17 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.2.4",
-  "build": "20261223.1",
+  "version": "1.2.5",
+  "build": "20261223.2",
   "release_date": "2026-12-23",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.2.5",
+      "date": "2026-12-23",
+      "highlights": [
+        "人工校对台语种标签右侧新增「↻ 刷新译文」按钮：一键从磁盘重新读取字幕需求表并无损同步最新译文（100% 保留已调排版位置、字号、时间点、镜头构图与已改文案，并支持 Cmd+Z 撤销；按住 Shift 点击可强制用表格覆盖当前语种手改文案）"
+      ]
+    },
     {
       "version": "1.2.4",
       "date": "2026-12-23",

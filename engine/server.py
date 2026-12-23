@@ -1094,6 +1094,74 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self._send_json({"ok": True, "path": out_path})
                 return
 
+            if p == "/api/project/refresh-table":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    table_path = (proj.get("table") or {}).get("path", "")
+                    if not table_path or not os.path.exists(table_path):
+                        raise ValueError("字幕需求表文件不存在，无法刷新")
+                    overwrite_manual = bool(body.get("overwrite_manual", False))
+                    active_lang = str(body.get("lang") or "").strip().upper()
+
+                    tbl_info = parse_subtitle_table(table_path)
+                    pseudo_tl = [
+                        {
+                            "start": s.get("start", 0.0),
+                            "end": s.get("end", 0.0),
+                            "duration": s.get("duration", 0.0),
+                            "fade_in": s.get("fade_in", 0.0),
+                            "fade_out": s.get("fade_out", 0.0),
+                            "fcp_x": s.get("fcp_x", 0.0),
+                            "fcp_y": s.get("fcp_y", -430.0),
+                            "align": s.get("align", "left"),
+                            "is_custom_pos": s.get("is_custom_pos", False),
+                            "source_text": s.get("xml_source_text") or (s.get("texts") or {}).get("CN", ""),
+                        }
+                        for s in proj.get("subtitles", [])
+                    ]
+                    fresh_aligned, _ = align_timeline_and_table(pseudo_tl, tbl_info["entries"])
+
+                    STATE.push_undo("无损刷新字幕表译文")
+                    updated_cells = 0
+                    for cur_sub, fresh_sub in zip(proj.get("subtitles", []), fresh_aligned):
+                        cur_sub["table_row_index"] = fresh_sub.get("table_row_index")
+                        cur_sub["similarity"] = fresh_sub.get("similarity", cur_sub.get("similarity", 1.0))
+                        cur_sub["match_warning"] = fresh_sub.get("match_warning", "")
+                        cur_texts = cur_sub.setdefault("texts", {})
+                        fresh_texts = fresh_sub.get("texts") or {}
+                        overrides = cur_sub.setdefault("overrides", {})
+                        for lg in TARGET_LANGS:
+                            new_val = fresh_texts.get(lg, "")
+                            old_val = cur_texts.get(lg, "")
+                            if new_val != old_val:
+                                cur_texts[lg] = new_val
+                                updated_cells += 1
+                            ov_lg = overrides.get(lg)
+                            if isinstance(ov_lg, dict) and "text" in ov_lg:
+                                if (overwrite_manual and lg == active_lang) or (not str(ov_lg.get("text") or "").strip() and new_val):
+                                    ov_lg.pop("text", None)
+                                    updated_cells += 1
+
+                    proj["table"]["header_row"] = tbl_info["header_row"]
+                    proj["table"]["detected_langs"] = tbl_info["detected_langs"]
+                    proj["table"]["entry_count"] = len(tbl_info["entries"])
+                    proj["risk"] = analyze_project_risks(proj["subtitles"], STATE.settings["fonts"], STATE.measurer)
+                    saved_at = STATE.persist_session()
+                    LOGGER.info(
+                        "Parser",
+                        f"无损刷新字幕表完成：识别语种 {tbl_info['detected_langs']}，更新 {updated_cells} 处译文（保留全部排版与镜头）",
+                    )
+                    self._send_json({
+                        "project": proj,
+                        "saved_at": saved_at,
+                        "undo": STATE.undo_meta(),
+                        "updated_cells": updated_cells,
+                        "detected_langs": tbl_info["detected_langs"],
+                    })
+                return
+
             if p == "/api/preview":
                 with STATE.lock:
                     proj = STATE.current_project
