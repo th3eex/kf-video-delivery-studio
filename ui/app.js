@@ -23,6 +23,8 @@ const state = {
   reviewLang: "CN",
   reviewRatio: "16:9",
   reviewSubId: null,
+  selectedSubIds: new Set(),
+  lastSubAnchorId: null,
   reviewShotId: null,
   confirmedVersions: new Set(),
   selectedShotIds: new Set(),
@@ -278,6 +280,8 @@ async function loadProject(forceFresh = false) {
       state.confirmedVersions = new Set();
     }
     state.reviewSubId = project.subtitles[0]?.id || null;
+    state.selectedSubIds = new Set(state.reviewSubId ? [state.reviewSubId] : []);
+    state.lastSubAnchorId = state.reviewSubId;
     state.reviewShotId = project.shots[0]?.id || null;
     state.previewTs = project.subtitles[0] ? (project.subtitles[0].start + 0.6) : 5.0;
     syncModePresetSelection(project);
@@ -836,6 +840,27 @@ function renderJobQueue(job) {
 /* ============================================================
    VIEW 2: HUMAN REVIEW & REAL-TIME PREVIEW + PER-SHOT REFRAME
    ============================================================ */
+function getSelectedSubIds() {
+  const subs = state.project?.subtitles || [];
+  const valid = new Set(subs.map((s) => s.id));
+  const list = Array.from(state.selectedSubIds).filter((id) => valid.has(id));
+  if (list.length) return list;
+  return state.reviewSubId && valid.has(state.reviewSubId) ? [state.reviewSubId] : [];
+}
+
+function getEffectiveSubAlign(sub, rl, ratio) {
+  if (rl && rl.align) return rl.align;
+  if (rl && rl.snap_preset) {
+    if (rl.snap_preset.endsWith("-left")) return "left";
+    if (rl.snap_preset.endsWith("-right")) return "right";
+    return "center";
+  }
+  if (ratio === "3:4" || ratio === "9:16") {
+    return isNativeVerticalProject() ? (sub.align || "left") : "center";
+  }
+  return sub.align || "left";
+}
+
 function getRatioLayoutOverride(sub, lang, ratio) {
   const ov = sub?.overrides?.[lang] || {};
   if (ov.layouts && typeof ov.layouts === "object") {
@@ -880,7 +905,7 @@ function renderReviewStage() {
   updateConfirmationUI();
   updateActionBar();
 
-  // 2. Subtitle items list
+  // 2. Subtitle items list (supports Cmd+Click multi-select, Shift+Click range select, Select All)
   const listEl = $("#review-sub-list");
   listEl.innerHTML = "";
   const lg = state.reviewLang;
@@ -890,6 +915,34 @@ function renderReviewStage() {
     return r && r.risk_level !== "safe";
   });
 
+  // Keep selectedSubIds valid; always at least active reviewSubId selected when project has subtitles
+  const allSubIds = new Set(p.subtitles.map((s) => s.id));
+  state.selectedSubIds = new Set(Array.from(state.selectedSubIds).filter((id) => allSubIds.has(id)));
+  if (!state.selectedSubIds.size && state.reviewSubId && allSubIds.has(state.reviewSubId)) {
+    state.selectedSubIds.add(state.reviewSubId);
+  } else if (!state.selectedSubIds.size && p.subtitles.length) {
+    state.reviewSubId = p.subtitles[0].id;
+    state.selectedSubIds.add(state.reviewSubId);
+  }
+  const subSelCount = state.selectedSubIds.size;
+  const isMultiSub = subSelCount > 1;
+
+  const selSummaryEl = $("#sub-sel-summary");
+  if (selSummaryEl) {
+    selSummaryEl.classList.toggle("multi", isMultiSub);
+    selSummaryEl.textContent = isMultiSub
+      ? `已多选 ${subSelCount} 条字幕 · 批量模式 (Esc 退出)`
+      : `共 ${visibleSubs.length} 条字幕 · Cmd/Shift 多选`;
+  }
+  const allSubBtn = $("#btn-select-all-subs");
+  if (allSubBtn) {
+    allSubBtn.textContent = visibleSubs.length > 1 && visibleSubs.every((s) => state.selectedSubIds.has(s.id))
+      ? "取消全选"
+      : "全选字幕";
+  }
+  const clearSubSelBtn = $("#btn-clear-sub-sel");
+  if (clearSubSelBtn) clearSubSelBtn.classList.toggle("hidden", !isMultiSub);
+
   if (!visibleSubs.length) {
     listEl.innerHTML = `<div style="padding:28px;text-align:center;color:var(--text-2)">当前语种全部字幕均为 🟢 安全状态，无预警项</div>`;
   }
@@ -897,8 +950,9 @@ function renderReviewStage() {
   for (const sub of visibleSubs) {
     const r = p.risk.matrix[sub.id]?.[lg] || { wrapped_text: sub.texts[lg] || "", risk_level: "safe", risk_reasons: [] };
     const isEnabled = sub.enabled !== false;
+    const isSel = state.selectedSubIds.has(sub.id);
     const item = document.createElement("div");
-    item.className = `sub-item ${state.reviewSubId === sub.id ? "active" : ""} ${isEnabled ? "" : "disabled-sub"}`;
+    item.className = `sub-item ${state.reviewSubId === sub.id ? "active" : ""} ${isMultiSub && isSel ? "multi-selected" : ""} ${isEnabled ? "" : "disabled-sub"}`;
     const coTag = (sub.concurrent_count || 1) >= 2
       ? `<span class="co-badge" title="分屏同屏双字幕，将同时保留显示">同屏×${sub.concurrent_count}</span>`
       : "";
@@ -913,17 +967,46 @@ function renderReviewStage() {
     const noteHtml = isEnabled && r.risk_reasons.length
       ? `<div class="sub-risk-note ${r.risk_level}">${r.risk_reasons.join(" · ")}</div>`
       : "";
+    const multiMark = isMultiSub && isSel ? `<span class="ver-check" style="margin-right:4px">✓</span>` : "";
     item.innerHTML = `
       <div class="sub-item-head">
-        <span>#${sub.index} · ${sub.start.toFixed(2)}s - ${sub.end.toFixed(2)}s ${coTag}${fadeTag}</span>
+        <span>${multiMark}#${sub.index} · ${sub.start.toFixed(2)}s - ${sub.end.toFixed(2)}s ${coTag}${fadeTag}</span>
         <span>${isEnabled ? `<span class="dot ${r.risk_level}"></span> ${r.line_count || 1}行 · ${r.auto_scale_pct || 100}%` : "已跳过"}</span>
       </div>
       <div class="sub-item-text">${escapeHtml(r.wrapped_text || "(空)")}</div>
       ${noteHtml}
     `;
-    item.onclick = () => {
-      state.reviewSubId = sub.id;
-      state.previewTs = Math.min(p.video.duration - 0.1, sub.start + Math.min(0.6, sub.duration / 2));
+    item.onclick = (ev) => {
+      if (ev.shiftKey && state.lastSubAnchorId) {
+        const aIdx = visibleSubs.findIndex((x) => x.id === state.lastSubAnchorId);
+        const bIdx = visibleSubs.findIndex((x) => x.id === sub.id);
+        if (aIdx >= 0 && bIdx >= 0) {
+          const lo = Math.min(aIdx, bIdx);
+          const hi = Math.max(aIdx, bIdx);
+          if (!ev.metaKey && !ev.ctrlKey) state.selectedSubIds.clear();
+          for (let k = lo; k <= hi; k++) state.selectedSubIds.add(visibleSubs[k].id);
+        } else {
+          state.selectedSubIds = new Set([sub.id]);
+        }
+        state.reviewSubId = sub.id;
+      } else if (ev.metaKey || ev.ctrlKey) {
+        if (state.selectedSubIds.has(sub.id) && state.selectedSubIds.size > 1) {
+          state.selectedSubIds.delete(sub.id);
+          if (state.reviewSubId === sub.id) {
+            state.reviewSubId = Array.from(state.selectedSubIds)[0];
+          }
+        } else {
+          state.selectedSubIds.add(sub.id);
+          state.reviewSubId = sub.id;
+        }
+        state.lastSubAnchorId = sub.id;
+      } else {
+        state.selectedSubIds = new Set([sub.id]);
+        state.lastSubAnchorId = sub.id;
+        state.reviewSubId = sub.id;
+      }
+      const focusSub = p.subtitles.find((s) => s.id === state.reviewSubId) || sub;
+      state.previewTs = Math.min(p.video.duration - 0.1, focusSub.start + Math.min(0.6, focusSub.duration / 2));
       $("#rng-timeline").value = state.previewTs.toFixed(1);
       syncActiveShotToTs(state.previewTs);
       renderReviewStage();
@@ -933,7 +1016,7 @@ function renderReviewStage() {
     listEl.appendChild(item);
   }
 
-  // 3. Populate selected subtitle editor (strictly reading layout for the active ratio!)
+  // 3. Populate selected subtitle editor (supports single & multi-select batch editing!)
   const curSub = p.subtitles.find((s) => s.id === state.reviewSubId) || p.subtitles[0];
   if (curSub) {
     state.reviewSubId = curSub.id;
@@ -941,13 +1024,21 @@ function renderReviewStage() {
     const ov = curSub.overrides?.[lg] || {};
     const rl = getRatioLayoutOverride(curSub, lg, state.reviewRatio);
     const riskEntry = p.risk.matrix[curSub.id]?.[lg];
-    $("#editor-sub-label").textContent = `第 ${curSub.index} 条 (${lg} · ${state.reviewRatio})${curSub.table_row_index ? ` · 表第${curSub.table_row_index}行` : " · 独立项"}`;
+    $("#editor-sub-label").textContent = isMultiSub
+      ? `批量编辑 · 已选 ${subSelCount} 条 (${lg} · ${state.reviewRatio})`
+      : `第 ${curSub.index} 条 (${lg} · ${state.reviewRatio})${curSub.table_row_index ? ` · 表第${curSub.table_row_index}行` : " · 独立项"}`;
     $("#chk-sub-enabled").checked = curSub.enabled !== false;
     $("#inp-sub-start").value = curSub.start.toFixed(2);
     $("#inp-sub-end").value = curSub.end.toFixed(2);
+    $("#inp-sub-start").disabled = isMultiSub;
+    $("#inp-sub-end").disabled = isMultiSub;
     $("#inp-sub-fi").value = Number(curSub.fade_in || 0).toFixed(2);
     $("#inp-sub-fo").value = Number(curSub.fade_out || 0).toFixed(2);
-    $("#editor-text").value = ov.text !== undefined ? ov.text : (riskEntry?.wrapped_text || curSub.texts[lg] || "");
+    const edText = $("#editor-text");
+    edText.disabled = isMultiSub;
+    edText.value = isMultiSub
+      ? `已多选 ${subSelCount} 条字幕：下方文字对齐、贴齐安全框、字号/微调、淡入淡出、启用与一键继承将批量生效`
+      : (ov.text !== undefined ? ov.text : (riskEntry?.wrapped_text || curSub.texts[lg] || ""));
     const fScale = rl.font_scale ?? 1.0;
     $("#rng-font-scale").value = fScale;
     $("#lbl-font-scale").textContent = `${Math.round(fScale * 100)}%`;
@@ -957,10 +1048,24 @@ function renderReviewStage() {
     $("#lbl-off-x").textContent = `${Math.round(ox * 100)}%`;
     $("#rng-off-y").value = oy;
     $("#lbl-off-y").textContent = `${Math.round(oy * 100)}%`;
-    const activeSnap = rl.snap_preset || "";
+
+    // Update alignment buttons highlight
+    const selSubs = p.subtitles.filter((s) => state.selectedSubIds.has(s.id));
+    const selAligns = selSubs.map((s) => getEffectiveSubAlign(s, getRatioLayoutOverride(s, lg, state.reviewRatio), state.reviewRatio));
+    const activeAlign = selAligns.length && selAligns.every((a) => a === selAligns[0]) ? selAligns[0] : "";
+    $$("#align-preset-btns .align-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.align === activeAlign);
+    });
+
+    const activeSnap = isMultiSub ? "" : (rl.snap_preset || "");
     $$("#snap-preset-btns .snap-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.snap === activeSnap);
     });
+
+    const inhIntl = $("#btn-inherit-intl");
+    const inhAll = $("#btn-inherit-all");
+    if (inhIntl) inhIntl.textContent = isMultiSub ? `批量同步 ${subSelCount} 条至海外 6 语种` : "同步至海外 6 语种";
+    if (inhAll) inhAll.textContent = isMultiSub ? `批量同步 ${subSelCount} 条至全 7 语种` : "同步至全 7 语种";
   }
 
   // 4. Scrubber range & Per-Shot Vertical Filmstrip
@@ -1154,19 +1259,20 @@ function requestPreview(immediate = false) {
 
 async function saveCurrentSubtitleEdit(extra = {}) {
   if (!state.project || !state.reviewSubId) return;
+  const targetIds = getSelectedSubIds();
   const payload = {
     sub_id: state.reviewSubId,
+    sub_ids: targetIds,
     lang: state.reviewLang,
     ratio: state.reviewRatio,
     sync_layout_all_langs: state.syncLayoutAllLangs,
-    font_scale: parseFloat($("#rng-font-scale").value),
-    offset_x_pct: parseFloat($("#rng-off-x").value),
-    offset_y_pct: parseFloat($("#rng-off-y").value),
     ...extra,
   };
-  // Only send text override when user actually edited text (avoid clobbering auto-wrap on pure layout clicks)
+  // Only send text override when user actually edited text (and never in multi-select mode)
   if (extra.includeText) {
-    payload.text = $("#editor-text").value;
+    if (targetIds.length <= 1) {
+      payload.text = $("#editor-text").value;
+    }
     delete payload.includeText;
   }
   try {
@@ -1673,6 +1779,8 @@ function bindEvents() {
     state.project = null;
     state.inputs = { video: "", timeline: "", table: "" };
     state.reviewSubId = null;
+    state.selectedSubIds = new Set();
+    state.lastSubAnchorId = null;
     state.reviewShotId = null;
     state.confirmedVersions = new Set();
     $("#project-pill").classList.add("hidden");
@@ -1785,12 +1893,26 @@ function bindEvents() {
   window.__handleSelectAll = () => {
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     const isEditingText = tag === "textarea" || tag === "input";
-    const isVert = state.reviewRatio === "3:4" || state.reviewRatio === "9:16";
-    if (state.activeView === "review" && !isEditingText && isVert && state.project?.shots?.length) {
+    const isVertReframe = !isNativeVerticalProject() && (state.reviewRatio === "3:4" || state.reviewRatio === "9:16");
+    if (state.activeView === "review" && !isEditingText && isVertReframe && state.project?.shots?.length) {
       state.selectedShotIds = new Set(state.project.shots.map((s) => s.id));
       renderShotPanel();
       showToast(`已全选全部 ${state.selectedShotIds.size} 个镜头，点击上方显示模式即可批量应用`, 2400);
       return true;
+    }
+    if (state.activeView === "review" && !isEditingText && state.project?.subtitles?.length) {
+      const lg = state.reviewLang;
+      const vis = state.project.subtitles.filter((s) => {
+        if (!state.onlyWarnings) return true;
+        const r = state.project.risk.matrix[s.id]?.[lg];
+        return r && r.risk_level !== "safe";
+      });
+      if (vis.length) {
+        state.selectedSubIds = new Set(vis.map((s) => s.id));
+        renderReviewStage();
+        showToast(`已全选 ${state.selectedSubIds.size} 条字幕，下方对齐/安全框/字号/微调/继承将批量生效`, 2400);
+        return true;
+      }
     }
     return false;
   };
@@ -1799,22 +1921,46 @@ function bindEvents() {
     if (state.activeView !== "review") return;
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     const isEditingText = tag === "textarea" || tag === "input";
-    const isVert = state.reviewRatio === "3:4" || state.reviewRatio === "9:16";
+    const isVertReframe = !isNativeVerticalProject() && (state.reviewRatio === "3:4" || state.reviewRatio === "9:16");
 
-    // Cmd+A / Ctrl+A: select all shots in 3:4 / 9:16 vertical reframe panel (when not typing in a text field)
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !isEditingText && isVert && state.project?.shots?.length) {
-      e.preventDefault();
-      state.selectedShotIds = new Set(state.project.shots.map((s) => s.id));
-      renderShotPanel();
-      showToast(`已全选全部 ${state.selectedShotIds.size} 个镜头，点击上方显示模式即可批量应用`, 2400);
-      return;
+    // Cmd+A / Ctrl+A: select all shots in 3:4 / 9:16 reframe panel, or all visible subtitles in 16:9 / native vertical
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !isEditingText) {
+      if (isVertReframe && state.project?.shots?.length) {
+        e.preventDefault();
+        state.selectedShotIds = new Set(state.project.shots.map((s) => s.id));
+        renderShotPanel();
+        showToast(`已全选全部 ${state.selectedShotIds.size} 个镜头，点击上方显示模式即可批量应用`, 2400);
+        return;
+      }
+      if (state.project?.subtitles?.length) {
+        e.preventDefault();
+        const lg = state.reviewLang;
+        const vis = state.project.subtitles.filter((s) => {
+          if (!state.onlyWarnings) return true;
+          const r = state.project.risk.matrix[s.id]?.[lg];
+          return r && r.risk_level !== "safe";
+        });
+        if (vis.length) {
+          state.selectedSubIds = new Set(vis.map((s) => s.id));
+          renderReviewStage();
+          showToast(`已全选 ${state.selectedSubIds.size} 条字幕，下方对齐/安全框/字号/微调/继承将批量生效`, 2400);
+        }
+        return;
+      }
     }
 
-    // Esc: collapse multi-selection back to single active shot
-    if (e.key === "Escape" && !isEditingText && isVert && state.selectedShotIds.size > 1) {
-      state.selectedShotIds = new Set(state.reviewShotId ? [state.reviewShotId] : []);
-      renderShotPanel();
-      return;
+    // Esc: collapse multi-selection back to single active shot or subtitle
+    if (e.key === "Escape" && !isEditingText) {
+      if (isVertReframe && state.selectedShotIds.size > 1) {
+        state.selectedShotIds = new Set(state.reviewShotId ? [state.reviewShotId] : []);
+        renderShotPanel();
+        return;
+      }
+      if (state.selectedSubIds.size > 1) {
+        state.selectedSubIds = new Set(state.reviewSubId ? [state.reviewSubId] : []);
+        renderReviewStage();
+        return;
+      }
     }
 
     if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
@@ -1925,21 +2071,54 @@ function bindEvents() {
     }
   };
 
-  let editDebounce = null;
-  const triggerSubSave = (includeText = false) => {
-    $("#lbl-font-scale").textContent = `${Math.round(parseFloat($("#rng-font-scale").value) * 100)}%`;
-    $("#lbl-off-x").textContent = `${Math.round(parseFloat($("#rng-off-x").value) * 100)}%`;
-    $("#lbl-off-y").textContent = `${Math.round(parseFloat($("#rng-off-y").value) * 100)}%`;
-    clearTimeout(editDebounce);
-    editDebounce = setTimeout(() => saveCurrentSubtitleEdit({ includeText }), 240);
+  $("#btn-select-all-subs").onclick = () => {
+    if (!state.project?.subtitles?.length) return;
+    const lg = state.reviewLang;
+    const vis = state.project.subtitles.filter((s) => {
+      if (!state.onlyWarnings) return true;
+      const r = state.project.risk.matrix[s.id]?.[lg];
+      return r && r.risk_level !== "safe";
+    });
+    const allSelected = vis.length > 1 && vis.every((s) => state.selectedSubIds.has(s.id));
+    if (allSelected) {
+      state.selectedSubIds = new Set(state.reviewSubId ? [state.reviewSubId] : (vis[0] ? [vis[0].id] : []));
+      renderReviewStage();
+      showToast("已退出字幕全选", 1600);
+    } else if (vis.length) {
+      state.selectedSubIds = new Set(vis.map((s) => s.id));
+      renderReviewStage();
+      showToast(`已全选 ${state.selectedSubIds.size} 条字幕，支持批量对齐/排版/继承`, 2400);
+    }
   };
-  $("#editor-text").addEventListener("input", () => triggerSubSave(true));
-  $("#rng-font-scale").addEventListener("input", () => triggerSubSave(false));
-  $("#rng-off-x").addEventListener("input", () => triggerSubSave(false));
-  $("#rng-off-y").addEventListener("input", () => triggerSubSave(false));
+  $("#btn-clear-sub-sel").onclick = () => {
+    state.selectedSubIds = new Set(state.reviewSubId ? [state.reviewSubId] : []);
+    renderReviewStage();
+  };
+
+  let editDebounce = null;
+  const triggerSubFieldSave = (fieldPatch) => {
+    clearTimeout(editDebounce);
+    editDebounce = setTimeout(() => saveCurrentSubtitleEdit(fieldPatch), 240);
+  };
+  $("#editor-text").addEventListener("input", () => triggerSubFieldSave({ includeText: true }));
+  $("#rng-font-scale").addEventListener("input", (ev) => {
+    const v = parseFloat(ev.target.value);
+    $("#lbl-font-scale").textContent = `${Math.round(v * 100)}%`;
+    triggerSubFieldSave({ font_scale: v });
+  });
+  $("#rng-off-x").addEventListener("input", (ev) => {
+    const v = parseFloat(ev.target.value);
+    $("#lbl-off-x").textContent = `${Math.round(v * 100)}%`;
+    triggerSubFieldSave({ offset_x_pct: v });
+  });
+  $("#rng-off-y").addEventListener("input", (ev) => {
+    const v = parseFloat(ev.target.value);
+    $("#lbl-off-y").textContent = `${Math.round(v * 100)}%`;
+    triggerSubFieldSave({ offset_y_pct: v });
+  });
 
   // Double-click any adjustment slider (or its value label) to snap back to default (0% / 100%)
-  const bindSubSliderReset = (rngSel, lblSel, defaultVal, labelText, toastMsg) => {
+  const bindSubSliderReset = (rngSel, lblSel, fieldKey, defaultVal, labelText, toastMsg) => {
     const resetFn = () => {
       if (!state.project) return;
       clearTimeout(editDebounce);
@@ -1947,23 +2126,37 @@ function bindEvents() {
       const lbl = $(lblSel);
       if (rng) rng.value = String(defaultVal);
       if (lbl) lbl.textContent = labelText;
-      saveCurrentSubtitleEdit({ includeText: false });
-      showToast(toastMsg, 1800);
+      saveCurrentSubtitleEdit({ [fieldKey]: defaultVal });
+      const n = getSelectedSubIds().length;
+      showToast(n > 1 ? `已批量将 ${n} 条字幕的${toastMsg}` : toastMsg, 1800);
     };
     $(rngSel)?.addEventListener("dblclick", resetFn);
     $(lblSel)?.addEventListener("dblclick", resetFn);
   };
-  bindSubSliderReset("#rng-font-scale", "#lbl-font-scale", 1.0, "100%", "字号微调已恢复默认 (100%)");
-  bindSubSliderReset("#rng-off-x", "#lbl-off-x", 0, "0%", "微调水平已归零 (0%)");
-  bindSubSliderReset("#rng-off-y", "#lbl-off-y", 0, "0%", "微调垂直已归零 (0%)");
+  bindSubSliderReset("#rng-font-scale", "#lbl-font-scale", "font_scale", 1.0, "100%", "字号微调恢复默认 (100%)");
+  bindSubSliderReset("#rng-off-x", "#lbl-off-x", "offset_x_pct", 0, "0%", "微调水平归零 (0%)");
+  bindSubSliderReset("#rng-off-y", "#lbl-off-y", "offset_y_pct", 0, "0%", "微调垂直归零 (0%)");
+
+  $$("#align-preset-btns .align-btn").forEach((b) => {
+    b.onclick = () => {
+      const al = b.dataset.align;
+      const n = getSelectedSubIds().length;
+      saveCurrentSubtitleEdit({ align: al });
+      const scope = state.syncLayoutAllLangs ? "全部 7 语种" : state.reviewLang;
+      const prefix = n > 1 ? `已批量将 ${n} 条字幕` : `已将当前字幕`;
+      showToast(`${prefix}设为「${b.textContent}」（${state.reviewRatio} · 同步至${scope}）`, 2200);
+    };
+  });
 
   $$("#snap-preset-btns .snap-btn").forEach((b) => {
     b.onclick = () => {
       $("#rng-off-x").value = "0";
       $("#rng-off-y").value = "0";
+      const n = getSelectedSubIds().length;
       saveCurrentSubtitleEdit({ snap_preset: b.dataset.snap, offset_x_pct: 0, offset_y_pct: 0 });
       const scope = state.syncLayoutAllLangs ? "全部 7 语种" : state.reviewLang;
-      showToast(`已将 ${state.reviewRatio} 贴齐「${b.textContent}」（同步至${scope}，不影响其他画幅）`);
+      const prefix = n > 1 ? `已批量将 ${n} 条字幕` : `已将`;
+      showToast(`${prefix} ${state.reviewRatio} 贴齐「${b.textContent}」（同步至${scope}，不影响其他画幅）`);
     };
   });
 
@@ -1986,22 +2179,28 @@ function bindEvents() {
   $("#btn-reset-sub").onclick = () => saveCurrentSubtitleEdit({ reset: true });
   const runInheritSubtitle = async (scope) => {
     if (!state.project || !state.reviewSubId) return;
+    const targetIds = getSelectedSubIds();
+    if (!targetIds.length) return;
     try {
-      const curText = $("#editor-text").value;
-      const res = await api("/api/project/inherit-subtitle", {
+      const payload = {
         sub_id: state.reviewSubId,
+        sub_ids: targetIds,
         source_lang: state.reviewLang,
         ratio: state.reviewRatio,
         scope,
-        text: curText,
-      });
+      };
+      if (targetIds.length === 1) {
+        payload.text = $("#editor-text").value;
+      }
+      const res = await api("/api/project/inherit-subtitle", payload);
       state.project = res.project;
       if (res.saved_at) markAutoSaved(res.saved_at);
       updateUndoButtons(res.undo);
       renderProjectSummary();
       renderReviewStage();
       requestPreview(true);
-      showToast(`✓ 已将当前条（${state.reviewLang} · ${state.reviewRatio}）文案与排版继承至${res.scope_label}（Cmd+Z 可撤销）`, 3200);
+      const itemLabel = res.sub_count > 1 ? `已选 ${res.sub_count} 条字幕` : "当前条";
+      showToast(`✓ 已将${itemLabel}（${state.reviewLang} · ${state.reviewRatio}）文案与排版继承至${res.scope_label}（Cmd+Z 可撤销）`, 3200);
     } catch (e) {
       showToast("同步继承失败: " + e.message, 3500);
     }
@@ -2009,7 +2208,7 @@ function bindEvents() {
   $("#btn-inherit-intl").onclick = () => runInheritSubtitle("intl");
   $("#btn-inherit-all").onclick = () => runInheritSubtitle("all");
   $("#btn-apply-lang-scale").onclick = () => {
-    saveCurrentSubtitleEdit({ apply_font_scale_to_lang: true });
+    saveCurrentSubtitleEdit({ apply_font_scale_to_lang: true, font_scale: parseFloat($("#rng-font-scale").value) });
     const scope = state.syncLayoutAllLangs ? "全部 7 语种全片" : `${state.reviewLang} 全片`;
     showToast(`已将字号比例应用至${scope}字幕`);
   };
@@ -2389,6 +2588,8 @@ function stepSubtitle(delta) {
   const idx = subs.findIndex((s) => s.id === state.reviewSubId);
   const nxt = subs[(idx + delta + subs.length) % subs.length];
   state.reviewSubId = nxt.id;
+  state.selectedSubIds = new Set([nxt.id]);
+  state.lastSubAnchorId = nxt.id;
   state.previewTs = nxt.start + Math.min(0.6, nxt.duration / 2);
   syncActiveShotToTs(state.previewTs);
   renderReviewStage();
@@ -2451,6 +2652,8 @@ async function bootstrap() {
       syncModePresetSelection(state.project);
       clampReviewLangToRatio();
       state.reviewSubId = ui.reviewSubId || state.project.subtitles[0]?.id || null;
+      state.selectedSubIds = new Set(state.reviewSubId ? [state.reviewSubId] : []);
+      state.lastSubAnchorId = state.reviewSubId;
       state.reviewShotId = ui.reviewShotId || state.project.shots[0]?.id || null;
       state.previewTs = ui.previewTs != null ? Number(ui.previewTs) : (state.project.subtitles[0]?.start + 0.6 || 5.0);
     }

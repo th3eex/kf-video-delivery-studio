@@ -541,6 +541,9 @@ def compute_subtitle_layout(
     dx_pct = float(override.get("offset_x_pct", 0.0))
     dy_pct = float(override.get("offset_y_pct", 0.0))
     snap = (override.get("snap_preset") or "").strip()
+    explicit_align = (override.get("align") or "").strip().lower()
+    if explicit_align not in ("left", "center", "right"):
+        explicit_align = ""
 
     # Safe box margins matching UI safe-guides (16:9: 6% X / 8% bottom / 6% top; 3:4: 8% X / 7% Y; 9:16: 6-14% X / 8% top)
     safe_left = canvas_w * (0.06 if ratio != "3:4" else 0.08)
@@ -561,6 +564,8 @@ def compute_subtitle_layout(
             "top-right":     (safe_right, safe_top, "right", "top-right"),
         }
         bx, by, out_align, anchor = snap_map.get(snap, (safe_left, safe_bottom, "left", "bottom-left"))
+        if explicit_align:
+            out_align = explicit_align
         x = bx + dx_pct * canvas_w
         y = by + dy_pct * canvas_h
     elif ratio == "16:9":
@@ -570,7 +575,7 @@ def compute_subtitle_layout(
         raw_y = (canvas_h / 2.0) - fcp_y * k
         x = raw_x + dx_pct * canvas_w
         y = raw_y + dy_pct * canvas_h
-        out_align = override.get("align") or align
+        out_align = explicit_align or align
 
         # Auto-infer right alignment if subtitle sits on the far right side of the frame (e.g. right split-screen)
         is_bottom_band = fcp_y <= -300.0
@@ -586,7 +591,7 @@ def compute_subtitle_layout(
                 y = min(safe_bottom, (canvas_h / 2.0) - (-440.0) * k) + dy_pct * canvas_h
         else:
             # Left aligned — guard against FCP right-half titles whose alignment param wasn't explicitly set to right
-            if fcp_x > 260.0 and concurrent_count >= 2:
+            if (not explicit_align) and fcp_x > 260.0 and concurrent_count >= 2:
                 anchor = "bottom-center" if is_bottom_band else "center"
                 out_align = "center"
             elif is_custom_pos:
@@ -602,7 +607,7 @@ def compute_subtitle_layout(
         k = canvas_h / 1080.0
         raw_x = (canvas_w / 2.0) + fcp_x * k
         raw_y = (canvas_h / 2.0) - fcp_y * k
-        out_align = override.get("align") or align
+        out_align = explicit_align or align
         is_bottom_band = fcp_y <= -260.0
         is_top_band = fcp_y >= 260.0
         if out_align == "right":
@@ -620,7 +625,7 @@ def compute_subtitle_layout(
             base_y = 0.545 if shot_mode == "lr_to_tb" else (0.082 + 0.125 * concurrent_slot)
         y = canvas_h * base_y + dy_pct * canvas_h
         anchor = "top-center"
-        out_align = "center"
+        out_align = explicit_align or "center"
     else:  # 9:16 (1080x1920)
         x = (canvas_w / 2.0) + dx_pct * canvas_w
         base_y = 0.090
@@ -628,7 +633,7 @@ def compute_subtitle_layout(
             base_y = 0.545 if shot_mode == "lr_to_tb" else (0.090 + 0.115 * concurrent_slot)
         y = canvas_h * base_y + dy_pct * canvas_h
         anchor = "top-center"
-        out_align = "center"
+        out_align = explicit_align or "center"
 
     # Risk Radar Classification
     risk_level = "safe"

@@ -989,6 +989,29 @@ input:focus, textarea:focus, select:focus {
   min-height: 0;
   overflow: hidden;
 }
+.sub-list-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.sub-sel-summary {
+  font-size: 11px;
+  color: var(--text-3);
+  font-weight: 500;
+}
+.sub-sel-summary.multi {
+  color: var(--accent);
+  font-weight: 700;
+}
+.sub-list-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .sub-list {
   flex: 1;
   overflow-y: auto;
@@ -1003,9 +1026,13 @@ input:focus, textarea:focus, select:focus {
   border: 1px solid var(--border);
   background: var(--card-subtle);
   cursor: pointer;
-  transition: border-color 0.12s;
+  transition: border-color 0.12s, background 0.12s;
 }
 .sub-item:hover { border-color: var(--border-strong); }
+.sub-item.multi-selected {
+  border-color: rgba(242, 109, 33, 0.6);
+  background: var(--accent-soft);
+}
 .sub-item.active {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
@@ -1096,6 +1123,22 @@ input:focus, textarea:focus, select:focus {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+.align-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.align-btns {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  flex: 1;
+}
+.align-btn {
+  text-align: center;
+  padding: 4px 6px;
 }
 .snap-bar {
   display: flex;

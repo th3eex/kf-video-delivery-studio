@@ -768,6 +768,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                     if not proj:
                         raise ValueError("尚未加载项目")
                     sub_id = body.get("sub_id")
+                    raw_sub_ids = body.get("sub_ids")
+                    if isinstance(raw_sub_ids, list) and raw_sub_ids:
+                        target_sub_ids = set(str(x) for x in raw_sub_ids if x)
+                    elif sub_id:
+                        target_sub_ids = {str(sub_id)}
+                    else:
+                        target_sub_ids = set()
+                    is_batch = len(target_sub_ids) > 1
                     lang = body.get("lang")
                     ratio = body.get("ratio") or "16:9"
                     sync_all = bool(body.get("sync_layout_all_langs", False))
@@ -787,22 +795,25 @@ class StudioHandler(BaseHTTPRequestHandler):
                         return ov["layouts"].setdefault(ratio, {})
 
                     # Build concise human-readable label for Undo button tooltip
+                    batch_prefix = f"批量({len(target_sub_ids)}条) " if is_batch else ""
                     if body.get("reset"):
-                        undo_lbl = f"重置 {ratio} 排版 ({lang})"
+                        undo_lbl = f"{batch_prefix}重置 {ratio} 排版 ({lang})"
                     elif "text" in body:
                         undo_lbl = f"编辑字幕文案 ({lang})"
                     elif "snap_preset" in body:
-                        undo_lbl = f"{ratio} 贴齐安全框"
+                        undo_lbl = f"{batch_prefix}{ratio} 贴齐安全框"
+                    elif "align" in body:
+                        undo_lbl = f"{batch_prefix}{ratio} 调整文字对齐"
                     elif "enabled" in body:
-                        undo_lbl = "切换字幕启用状态"
+                        undo_lbl = f"{batch_prefix}切换字幕启用状态"
                     elif "start" in body or "end" in body:
                         undo_lbl = "调整字幕入出点"
                     elif "fade_in" in body or "fade_out" in body:
-                        undo_lbl = "调整字幕淡入淡出"
+                        undo_lbl = f"{batch_prefix}调整字幕淡入淡出"
                     elif apply_font_all:
                         undo_lbl = f"{ratio} 批量调整字号"
                     else:
-                        undo_lbl = f"微调 {ratio} 字幕排版"
+                        undo_lbl = f"{batch_prefix}微调 {ratio} 字幕排版"
                     STATE.push_undo(undo_lbl)
 
                     for sub in proj["subtitles"]:
@@ -810,12 +821,12 @@ class StudioHandler(BaseHTTPRequestHandler):
                             for lg in target_langs:
                                 rl = ensure_ratio_layout(sub, lg)
                                 rl["font_scale"] = float(font_scale)
-                        if sub["id"] == sub_id:
+                        if sub["id"] in target_sub_ids:
                             if "enabled" in body:
                                 sub["enabled"] = bool(body["enabled"])
-                            if "start" in body and body["start"] is not None:
+                            if not is_batch and "start" in body and body["start"] is not None:
                                 sub["start"] = round(max(0.0, float(body["start"])), 3)
-                            if "end" in body and body["end"] is not None:
+                            if not is_batch and "end" in body and body["end"] is not None:
                                 sub["end"] = round(max(sub["start"] + 0.05, float(body["end"])), 3)
                                 sub["duration"] = round(sub["end"] - sub["start"], 3)
                             if "fade_in" in body and body["fade_in"] is not None:
@@ -832,11 +843,11 @@ class StudioHandler(BaseHTTPRequestHandler):
                                         elif ratio == "16:9":
                                             for lk in ("snap_preset", "offset_x_pct", "offset_y_pct", "font_scale", "align"):
                                                 ov.pop(lk, None)
-                                        if lg == lang:
+                                        if (not is_batch) and lg == lang:
                                             ov.pop("text", None)
                             else:
-                                # Text edits stay on the active language
-                                if "text" in body:
+                                # Text edits stay on single active subtitle & language
+                                if (not is_batch) and "text" in body:
                                     sub.setdefault("overrides", {}).setdefault(lang, {})["text"] = body["text"]
                                 # Layout changes (snap, alignment, offsets, font scale) are strictly isolated per ratio!
                                 layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align")
@@ -851,8 +862,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                                             rl["offset_y_pct"] = float(body["offset_y_pct"])
                                         if "snap_preset" in body:
                                             rl["snap_preset"] = body["snap_preset"] or ""
+                                            if "align" not in body:
+                                                rl.pop("align", None)
                                         if "align" in body:
-                                            rl["align"] = body["align"]
+                                            al_v = str(body["align"] or "").strip().lower()
+                                            if al_v in ("left", "center", "right"):
+                                                rl["align"] = al_v
+                                            else:
+                                                rl.pop("align", None)
                     _mark_concurrent_groups(proj["subtitles"])
                     proj["risk"] = analyze_project_risks(proj["subtitles"], STATE.settings["fonts"], STATE.measurer)
                     saved_at = STATE.persist_session()
@@ -1168,57 +1185,69 @@ class StudioHandler(BaseHTTPRequestHandler):
                     if not proj:
                         raise ValueError("尚未加载项目")
                     sub_id = body.get("sub_id")
+                    raw_sub_ids = body.get("sub_ids")
+                    if isinstance(raw_sub_ids, list) and raw_sub_ids:
+                        target_ids = [str(x) for x in raw_sub_ids if x]
+                    elif sub_id:
+                        target_ids = [str(sub_id)]
+                    else:
+                        target_ids = []
+                    target_subs = [s for s in proj.get("subtitles", []) if s["id"] in set(target_ids)]
+                    if not target_subs:
+                        raise ValueError("未找到目标字幕条目")
+
                     source_lang = str(body.get("source_lang") or "US").strip().upper()
                     ratio = str(body.get("ratio") or "16:9").strip()
                     scope = str(body.get("scope") or "intl").strip().lower()
                     target_langs = TARGET_LANGS if scope == "all" else ["US", "DE", "JP", "ES", "IT", "FR"]
 
-                    target_sub = next((s for s in proj.get("subtitles", []) if s["id"] == sub_id), None)
-                    if not target_sub:
-                        raise ValueError("未找到目标字幕条目")
-
-                    overrides = target_sub.setdefault("overrides", {})
-                    src_ov = overrides.get(source_lang) if isinstance(overrides.get(source_lang), dict) else {}
-                    if "text" in body and body["text"] is not None:
-                        src_text = str(body["text"])
-                    elif "text" in src_ov and src_ov["text"] is not None:
-                        src_text = str(src_ov["text"])
-                    else:
-                        src_text = str((target_sub.get("texts") or {}).get(source_lang, ""))
-
-                    # Extract effective layout dict strictly for the active ratio
                     layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align")
-                    if isinstance(src_ov.get("layouts"), dict):
-                        src_layout = dict(src_ov["layouts"].get(ratio) or {})
-                    elif ratio == "16:9":
-                        src_layout = {k: src_ov[k] for k in layout_keys if k in src_ov}
-                    else:
-                        src_layout = {}
-
                     scope_label = "全 7 语种" if scope == "all" else "海外 6 语种"
-                    STATE.push_undo(f"继承第 {target_sub['index']} 条（{source_lang}）至{scope_label}")
+                    if len(target_subs) == 1:
+                        undo_title = f"继承第 {target_subs[0]['index']} 条（{source_lang}）至{scope_label}"
+                    else:
+                        undo_title = f"批量继承 {len(target_subs)} 条字幕（{source_lang}）至{scope_label}"
+                    STATE.push_undo(undo_title)
 
-                    for lg in target_langs:
-                        ov = overrides.setdefault(lg, {})
-                        ov["text"] = src_text
-                        if "layouts" not in ov or not isinstance(ov.get("layouts"), dict):
-                            legacy = {k: ov.pop(k) for k in layout_keys if k in ov}
-                            ov["layouts"] = {"16:9": legacy} if legacy else {}
-                        if src_layout:
-                            ov["layouts"][ratio] = dict(src_layout)
+                    for target_sub in target_subs:
+                        overrides = target_sub.setdefault("overrides", {})
+                        src_ov = overrides.get(source_lang) if isinstance(overrides.get(source_lang), dict) else {}
+                        if len(target_subs) == 1 and "text" in body and body["text"] is not None:
+                            src_text = str(body["text"])
+                        elif "text" in src_ov and src_ov["text"] is not None:
+                            src_text = str(src_ov["text"])
                         else:
-                            ov["layouts"].pop(ratio, None)
+                            src_text = str((target_sub.get("texts") or {}).get(source_lang, ""))
+
+                        if isinstance(src_ov.get("layouts"), dict):
+                            src_layout = dict(src_ov["layouts"].get(ratio) or {})
+                        elif ratio == "16:9":
+                            src_layout = {k: src_ov[k] for k in layout_keys if k in src_ov}
+                        else:
+                            src_layout = {}
+
+                        for lg in target_langs:
+                            ov = overrides.setdefault(lg, {})
+                            ov["text"] = src_text
+                            if "layouts" not in ov or not isinstance(ov.get("layouts"), dict):
+                                legacy = {k: ov.pop(k) for k in layout_keys if k in ov}
+                                ov["layouts"] = {"16:9": legacy} if legacy else {}
+                            if src_layout:
+                                ov["layouts"][ratio] = dict(src_layout)
+                            else:
+                                ov["layouts"].pop(ratio, None)
 
                     proj["risk"] = analyze_project_risks(proj["subtitles"], STATE.settings["fonts"], STATE.measurer)
                     saved_at = STATE.persist_session()
                     LOGGER.info(
                         "Review",
-                        f"已将第 {target_sub['index']} 条 ({source_lang} · {ratio}) 文案与排版继承至 {scope_label}",
+                        f"已将 {len(target_subs)} 条字幕 ({source_lang} · {ratio}) 文案与排版继承至 {scope_label}",
                     )
                     self._send_json({
                         "project": proj,
                         "saved_at": saved_at,
                         "undo": STATE.undo_meta(),
+                        "sub_count": len(target_subs),
                         "target_count": len(target_langs),
                         "scope_label": scope_label,
                     })
