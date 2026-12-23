@@ -1,10 +1,18 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.2.5",
-  "build": "20261223.2",
+  "version": "1.2.6",
+  "build": "20261223.3",
   "release_date": "2026-12-23",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.2.6",
+      "date": "2026-12-23",
+      "highlights": [
+        "统一海外欧美语种（US/DE/ES/IT/FR）基准字号为 Montserrat 44（旧配置自动平滑迁移），同时对 JP/CN 中纯英文或数字参数字幕自动匹配 Montserrat 44，确保相同英文内容在全部语种中字号与字形 100% 一致",
+        "人工校对台字幕编辑区新增「同步至海外 6 语种 / 同步至全 7 语种」一键继承按钮：调好 1 个语种的文案换行与排版后一键继承给其他语种，大幅减少重复操作，并支持 Cmd+Z 撤销"
+      ]
+    },
     {
       "version": "1.2.5",
       "date": "2026-12-23",

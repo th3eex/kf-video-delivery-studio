@@ -422,10 +422,10 @@ def default_fonts() -> Dict[str, Dict[str, Any]]:
         "CN": {"family": "Source Han Sans CN", "weight": "Heavy", "base_size_1080p": 46},
         "JP": {"family": "Noto Sans JP", "weight": "ExtraBold", "base_size_1080p": 44},
         "US": {"family": "Montserrat", "weight": "ExtraBold", "base_size_1080p": 44},
-        "DE": {"family": "Montserrat", "weight": "ExtraBold", "base_size_1080p": 42},
-        "ES": {"family": "Montserrat", "weight": "ExtraBold", "base_size_1080p": 43},
-        "IT": {"family": "Montserrat", "weight": "ExtraBold", "base_size_1080p": 43},
-        "FR": {"family": "Montserrat", "weight": "ExtraBold", "base_size_1080p": 43},
+        "DE": {"family": "Montserrat", "weight": "ExtraBold", "base_size_1080p": 44},
+        "ES": {"family": "Montserrat", "weight": "ExtraBold", "base_size_1080p": 44},
+        "IT": {"family": "Montserrat", "weight": "ExtraBold", "base_size_1080p": 44},
+        "FR": {"family": "Montserrat", "weight": "ExtraBold", "base_size_1080p": 44},
     }
 
 
@@ -523,6 +523,15 @@ def load_settings() -> Dict[str, Any]:
                 changed = True
             if _heal_brand_assets(saved, defaults["brand_assets"]):
                 changed = True
+            # Auto-unify legacy western base font sizes (DE=42 / ES,IT,FR=43 -> 44) so identical text renders identically
+            saved_fonts = saved.get("fonts")
+            if isinstance(saved_fonts, dict):
+                legacy_sizes = {"DE": 42, "ES": 43, "IT": 43, "FR": 43}
+                for lg_k, old_sz in legacy_sizes.items():
+                    fc = saved_fonts.get(lg_k)
+                    if isinstance(fc, dict) and fc.get("family") == "Montserrat" and fc.get("base_size_1080p") == old_sz:
+                        fc["base_size_1080p"] = 44
+                        changed = True
             if changed:
                 save_settings(saved)
             return saved

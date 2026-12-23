@@ -299,6 +299,13 @@
                   <label>淡出 <input id="inp-sub-fo" type="number" step="0.05" min="0" max="3" /></label>
                 </div>
                 <textarea id="editor-text" class="editor-textarea" rows="2" placeholder="直接按 Enter 可指定精确换行位置（文案仅改当前语种）"></textarea>
+                <div class="inherit-bar">
+                  <span class="snap-label">继承当前条</span>
+                  <div class="inherit-btns">
+                    <button id="btn-inherit-intl" class="btn btn-secondary btn-xs" title="把当前这条字幕的文案、换行及当前画幅排版一键继承给 US/DE/JP/ES/IT/FR（不动 CN，Cmd+Z 可撤销）">同步至海外 6 语种</button>
+                    <button id="btn-inherit-all" class="btn btn-ghost btn-xs" title="把当前这条字幕的文案、换行及当前画幅排版一键继承给全部 7 语种（含 CN，适合 0.68kg 等通用参数）">同步至全 7 语种</button>
+                  </div>
+                </div>
                 <div class="snap-bar">
                   <span class="snap-label">贴齐安全框</span>
                   <div class="snap-btns" id="snap-preset-btns">

@@ -408,6 +408,11 @@ def compute_subtitle_layout(
     family = font_cfg.get("family", "Montserrat")
     weight = font_cfg.get("weight", "ExtraBold")
     base_1080 = float(font_cfg.get("base_size_1080p", 44))
+    # Pure Latin/numeric subtitles (no Hanzi/Kana) in JP/CN use Montserrat 44 so shared product specs look 100% identical across all languages
+    if raw_text and lang in ("JP", "CN") and not re.search(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]", raw_text):
+        family = "Montserrat"
+        weight = "ExtraBold"
+        base_1080 = 44.0
 
     # Scale font size proportionally to target canvas
     if ratio == "16:9":

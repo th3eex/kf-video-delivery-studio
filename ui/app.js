@@ -1984,6 +1984,30 @@ function bindEvents() {
   });
 
   $("#btn-reset-sub").onclick = () => saveCurrentSubtitleEdit({ reset: true });
+  const runInheritSubtitle = async (scope) => {
+    if (!state.project || !state.reviewSubId) return;
+    try {
+      const curText = $("#editor-text").value;
+      const res = await api("/api/project/inherit-subtitle", {
+        sub_id: state.reviewSubId,
+        source_lang: state.reviewLang,
+        ratio: state.reviewRatio,
+        scope,
+        text: curText,
+      });
+      state.project = res.project;
+      if (res.saved_at) markAutoSaved(res.saved_at);
+      updateUndoButtons(res.undo);
+      renderProjectSummary();
+      renderReviewStage();
+      requestPreview(true);
+      showToast(`✓ 已将当前条（${state.reviewLang} · ${state.reviewRatio}）文案与排版继承至${res.scope_label}（Cmd+Z 可撤销）`, 3200);
+    } catch (e) {
+      showToast("同步继承失败: " + e.message, 3500);
+    }
+  };
+  $("#btn-inherit-intl").onclick = () => runInheritSubtitle("intl");
+  $("#btn-inherit-all").onclick = () => runInheritSubtitle("all");
   $("#btn-apply-lang-scale").onclick = () => {
     saveCurrentSubtitleEdit({ apply_font_scale_to_lang: true });
     const scope = state.syncLayoutAllLangs ? "全部 7 语种全片" : `${state.reviewLang} 全片`;

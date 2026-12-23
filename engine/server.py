@@ -1162,6 +1162,68 @@ class StudioHandler(BaseHTTPRequestHandler):
                     })
                 return
 
+            if p == "/api/project/inherit-subtitle":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    sub_id = body.get("sub_id")
+                    source_lang = str(body.get("source_lang") or "US").strip().upper()
+                    ratio = str(body.get("ratio") or "16:9").strip()
+                    scope = str(body.get("scope") or "intl").strip().lower()
+                    target_langs = TARGET_LANGS if scope == "all" else ["US", "DE", "JP", "ES", "IT", "FR"]
+
+                    target_sub = next((s for s in proj.get("subtitles", []) if s["id"] == sub_id), None)
+                    if not target_sub:
+                        raise ValueError("未找到目标字幕条目")
+
+                    overrides = target_sub.setdefault("overrides", {})
+                    src_ov = overrides.get(source_lang) if isinstance(overrides.get(source_lang), dict) else {}
+                    if "text" in body and body["text"] is not None:
+                        src_text = str(body["text"])
+                    elif "text" in src_ov and src_ov["text"] is not None:
+                        src_text = str(src_ov["text"])
+                    else:
+                        src_text = str((target_sub.get("texts") or {}).get(source_lang, ""))
+
+                    # Extract effective layout dict strictly for the active ratio
+                    layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align")
+                    if isinstance(src_ov.get("layouts"), dict):
+                        src_layout = dict(src_ov["layouts"].get(ratio) or {})
+                    elif ratio == "16:9":
+                        src_layout = {k: src_ov[k] for k in layout_keys if k in src_ov}
+                    else:
+                        src_layout = {}
+
+                    scope_label = "全 7 语种" if scope == "all" else "海外 6 语种"
+                    STATE.push_undo(f"继承第 {target_sub['index']} 条（{source_lang}）至{scope_label}")
+
+                    for lg in target_langs:
+                        ov = overrides.setdefault(lg, {})
+                        ov["text"] = src_text
+                        if "layouts" not in ov or not isinstance(ov.get("layouts"), dict):
+                            legacy = {k: ov.pop(k) for k in layout_keys if k in ov}
+                            ov["layouts"] = {"16:9": legacy} if legacy else {}
+                        if src_layout:
+                            ov["layouts"][ratio] = dict(src_layout)
+                        else:
+                            ov["layouts"].pop(ratio, None)
+
+                    proj["risk"] = analyze_project_risks(proj["subtitles"], STATE.settings["fonts"], STATE.measurer)
+                    saved_at = STATE.persist_session()
+                    LOGGER.info(
+                        "Review",
+                        f"已将第 {target_sub['index']} 条 ({source_lang} · {ratio}) 文案与排版继承至 {scope_label}",
+                    )
+                    self._send_json({
+                        "project": proj,
+                        "saved_at": saved_at,
+                        "undo": STATE.undo_meta(),
+                        "target_count": len(target_langs),
+                        "scope_label": scope_label,
+                    })
+                return
+
             if p == "/api/preview":
                 with STATE.lock:
                     proj = STATE.current_project
