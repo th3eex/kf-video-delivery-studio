@@ -368,13 +368,19 @@
             <!-- Right: Live WYSIWYG Frame Preview + Per-Shot Vertical Reframe -->
             <div class="review-right card">
               <div class="preview-head">
-                <div class="ratio-switcher" id="preview-ratio-tabs">
-                  <button class="seg-btn active" data-ratio="16:9">16:9 横屏</button>
-                  <button class="seg-btn" data-ratio="3:4">3:4 竖屏</button>
-                  <button class="seg-btn" data-ratio="9:16">9:16 TikTok</button>
+                <div class="preview-head-row">
+                  <div class="ratio-switcher" id="preview-ratio-tabs">
+                    <button class="seg-btn active" data-ratio="16:9">16:9 横屏</button>
+                    <button class="seg-btn" data-ratio="3:4">3:4 竖屏</button>
+                    <button class="seg-btn" data-ratio="9:16">9:16 TikTok</button>
+                  </div>
+                  <span id="native-ratio-pill" class="status-pill hidden">原生竖版直出</span>
+                  <div class="preview-status-meta">
+                    <span id="preview-res-label" class="mono">3840×2160</span>
+                    <span id="preview-ts-label" class="mono">00:10.0</span>
+                  </div>
                 </div>
-                <span id="native-ratio-pill" class="status-pill hidden">原生竖版直出</span>
-                <div class="preview-meta">
+                <div class="preview-head-tools">
                   <button id="btn-pick-sub-pos" class="btn btn-secondary btn-xs pick-pos-btn" title="开启后直接点击预览画面任意位置，即可将当前字幕精确放到该处（不受安全框阻挡，配合放大镜可像素级点位）">🎯 点图定位</button>
                   <div class="preview-zoom-group" id="preview-zoom-group" title="放大预览画布精调细节（支持滚轮缩放、鼠标拖拽平移、双击还原）">
                     <button class="zoom-btn active" data-zoom="1">适配</button>
@@ -386,8 +392,6 @@
                     <input type="checkbox" id="chk-safe-guides" />
                     <span>安全线</span>
                   </label>
-                  <span id="preview-res-label" class="mono">3840×2160</span>
-                  <span id="preview-ts-label" class="mono">00:10.0</span>
                 </div>
               </div>
 

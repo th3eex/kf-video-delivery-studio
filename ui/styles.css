@@ -1247,9 +1247,30 @@ input:focus, textarea:focus, select:focus {
 }
 .preview-head {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.preview-head-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-shrink: 0;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.preview-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.preview-status-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
 }
 .ratio-switcher {
   display: inline-flex;
@@ -1257,6 +1278,7 @@ input:focus, textarea:focus, select:focus {
   padding: 3px;
   border-radius: 9px;
   border: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .seg-btn {
   border: none;
@@ -1267,6 +1289,9 @@ input:focus, textarea:focus, select:focus {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
 }
 .seg-btn.active {
   background: var(--card-bg);
@@ -1292,6 +1317,7 @@ input:focus, textarea:focus, select:focus {
   padding: 2px 7px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
 }
 .zoom-btn:hover { color: var(--text); }
 .zoom-btn.active {
@@ -1302,7 +1328,7 @@ input:focus, textarea:focus, select:focus {
 .preview-canvas-wrap {
   flex: 1 1 auto;
   min-height: 360px;
-  max-height: calc(100vh - 210px);
+  max-height: calc(100vh - 230px);
   background: #0d0e11;
   border-radius: 10px;
   display: flex;
@@ -1313,9 +1339,10 @@ input:focus, textarea:focus, select:focus {
   position: relative;
 }
 .review-right.has-open-shots .preview-canvas-wrap {
-  flex: 1 1 56%;
-  min-height: 320px;
-  max-height: clamp(320px, 50vh, 520px);
+  flex: 0 0 auto;
+  height: clamp(340px, 46vh, 480px);
+  min-height: 340px;
+  max-height: 480px;
 }
 .pick-pos-btn.active {
   background: var(--accent);
@@ -1350,7 +1377,7 @@ input:focus, textarea:focus, select:focus {
 }
 .preview-img {
   max-width: 100%;
-  max-height: calc(100vh - 230px);
+  max-height: calc(100vh - 250px);
   width: auto;
   height: auto;
   border-radius: 6px;
@@ -1359,7 +1386,7 @@ input:focus, textarea:focus, select:focus {
   -webkit-user-drag: none;
 }
 .review-right.has-open-shots .preview-img {
-  max-height: calc(clamp(320px, 50vh, 520px) - 16px);
+  max-height: calc(clamp(340px, 46vh, 480px) - 16px);
 }
 .safe-guides {
   position: absolute;
