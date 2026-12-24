@@ -1,10 +1,17 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.2.14",
-  "build": "20261224.7",
+  "version": "1.2.15",
+  "build": "20261224.8",
   "release_date": "2026-12-24",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.2.15",
+      "date": "2026-12-24",
+      "highlights": [
+        "品牌名「K&F CONCEPT」全局强制使用英文版字体（Montserrat）：无论出现在中文、日语或任意其他语种的标题/正文/注释行中，均自动将「K&F CONCEPT」渲染为英文版字体，同时在自动换行时保护品牌名完整不被拆成两行"
+      ]
+    },
     {
       "version": "1.2.14",
       "date": "2026-12-24",

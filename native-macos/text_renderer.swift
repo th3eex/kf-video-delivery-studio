@@ -17,6 +17,8 @@ struct MeasureItem: Codable {
     let font_family: String
     let font_weight: String?
     let font_size: Double
+    let brand_font_family: String?
+    let brand_font_weight: String?
 }
 
 struct MeasureRequest: Codable {
@@ -44,6 +46,8 @@ struct RenderItem: Codable {
     let font_family: String
     let font_weight: String?
     let font_size: Double
+    let brand_font_family: String?
+    let brand_font_weight: String?
     let line_styles: [LineStyleItem]?
     let x: Double
     let y: Double
@@ -219,6 +223,41 @@ func makeAttributes(font: NSFont, align: String, lineSpacing: CGFloat, shadowBlu
     ]
 }
 
+private let brandNameRegex = try! NSRegularExpression(
+    pattern: "K\\s*[&＆]\\s*F\\s+CONCEPT",
+    options: [.caseInsensitive]
+)
+
+func applyBrandFont(
+    to attr: NSMutableAttributedString,
+    brandFamily: String?,
+    brandWeight: String?,
+    lineWeight: String?,
+    size: CGFloat
+) {
+    let text = attr.string
+    let nsStr = text as NSString
+    let fullRange = NSRange(location: 0, length: nsStr.length)
+    guard fullRange.length > 0 else { return }
+    let matches = brandNameRegex.matches(in: text, options: [], range: fullRange)
+    guard !matches.isEmpty else { return }
+
+    let targetFamily = (brandFamily?.isEmpty == false) ? brandFamily! : "Montserrat"
+    let lw = (lineWeight ?? "").lowercased()
+    let effWeight: String
+    if lw.contains("regular") || lw.contains("normal") || lw.contains("light") || lw.contains("thin") {
+        effWeight = "Regular"
+    } else if lw.contains("medium") || lw.contains("semibold") {
+        effWeight = "Medium"
+    } else {
+        effWeight = (brandWeight?.isEmpty == false) ? brandWeight! : "ExtraBold"
+    }
+    let brandFont = resolveFont(family: targetFamily, weight: effWeight, size: size)
+    for m in matches {
+        attr.addAttribute(.font, value: brandFont, range: m.range)
+    }
+}
+
 func runMeasure(path: String) throws {
     let data = try Data(contentsOf: URL(fileURLWithPath: path))
     let req = try JSONDecoder().decode(MeasureRequest.self, from: data)
@@ -226,7 +265,14 @@ func runMeasure(path: String) throws {
 
     for item in req.items {
         let font = resolveFont(family: item.font_family, weight: item.font_weight, size: CGFloat(item.font_size))
-        let attr = NSAttributedString(string: item.text, attributes: [.font: font])
+        let attr = NSMutableAttributedString(string: item.text, attributes: [.font: font])
+        applyBrandFont(
+            to: attr,
+            brandFamily: item.brand_font_family,
+            brandWeight: item.brand_font_weight,
+            lineWeight: item.font_weight,
+            size: CGFloat(item.font_size)
+        )
         let sz = attr.size()
         out.append(MeasureResultItem(id: item.id, width: Double(sz.width), height: Double(sz.height)))
     }
@@ -285,9 +331,10 @@ func runRender(path: String) throws {
         if let lstyles = item.line_styles, !lstyles.isEmpty {
             let mut = NSMutableAttributedString()
             for (idx, ls) in lstyles.enumerated() {
+                let effLineWeight = ls.font_weight ?? item.font_weight
                 let lFont = resolveFont(
                     family: item.font_family,
-                    weight: ls.font_weight ?? item.font_weight,
+                    weight: effLineWeight,
                     size: CGFloat(ls.font_size)
                 )
                 let lAttrs = makeAttributes(
@@ -300,7 +347,15 @@ func runRender(path: String) throws {
                     shadowOpacity: shadowOpacity
                 )
                 let suffix = (idx + 1 < lstyles.count) ? "\n" : ""
-                mut.append(NSAttributedString(string: ls.text + suffix, attributes: lAttrs))
+                let lineMut = NSMutableAttributedString(string: ls.text + suffix, attributes: lAttrs)
+                applyBrandFont(
+                    to: lineMut,
+                    brandFamily: item.brand_font_family,
+                    brandWeight: item.brand_font_weight,
+                    lineWeight: effLineWeight,
+                    size: CGFloat(ls.font_size)
+                )
+                mut.append(lineMut)
             }
             attrStr = mut
         } else {
@@ -314,7 +369,15 @@ func runRender(path: String) throws {
                 shadowOffY: shadowOffY,
                 shadowOpacity: shadowOpacity
             )
-            attrStr = NSAttributedString(string: item.text, attributes: attrs)
+            let mut = NSMutableAttributedString(string: item.text, attributes: attrs)
+            applyBrandFont(
+                to: mut,
+                brandFamily: item.brand_font_family,
+                brandWeight: item.brand_font_weight,
+                lineWeight: item.font_weight,
+                size: CGFloat(item.font_size)
+            )
+            attrStr = mut
         }
         let textBounds = attrStr.boundingRect(
             with: NSSize(width: CGFloat(w), height: CGFloat(h)),

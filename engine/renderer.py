@@ -282,6 +282,9 @@ def _render_subtitle_pngs(
     shots = shots or []
     os.makedirs(out_dir, exist_ok=True)
     fcfg = fonts.get(lang, fonts.get("US", {}))
+    us_fcfg = fonts.get("US", {})
+    brand_family = us_fcfg.get("family", "Montserrat")
+    brand_weight = us_fcfg.get("weight", "ExtraBold")
     render_items = []
     meta_list = []
 
@@ -327,6 +330,8 @@ def _render_subtitle_pngs(
             "font_family": lay["font_family"],
             "font_weight": lay["font_weight"],
             "font_size": lay["font_size"],
+            "brand_font_family": brand_family,
+            "brand_font_weight": brand_weight,
             "x": lay["x"],
             "y": lay["y"],
             "align": lay["align"],

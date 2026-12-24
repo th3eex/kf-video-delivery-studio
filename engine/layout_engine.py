@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .config import PROJECT_ROOT, find_binary
 
 # Protected multi-character CJK/alphanumeric tokens that must never be split across lines
-ATOMIC_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-+/:°×*]*|\d+\s*[层片倍秒帧度KHP]+|[^\s]")
+ATOMIC_TOKEN_RE = re.compile(r"K\s*[&＆]\s*F\s+CONCEPT|[A-Za-z0-9][A-Za-z0-9.\-+/:°×*]*|\d+\s*[层片倍秒帧度KHP]+|[^\s]", re.I)
 
 # Offline multilingual semantic break dictionaries (zero external API / 100% local)
 WESTERN_BREAK_BEFORE = {
@@ -51,8 +51,8 @@ WESTERN_NO_STRAND_END = {
     "al", "alla", "in", "nel", "nella", "con", "senza", "per", "e", "ed", "o", "non", "ti", "su", "da",
 }
 
-# Prefixes that glue tightly to the following token (e.g. "Step 1:", "Schritt 2:", "Étape 1")
-WESTERN_GLUE_NEXT = {"step", "schritt", "étape", "etape", "paso", "passo", "no.", "nr.", "n°"}
+# Prefixes that glue tightly to the following token (e.g. "Step 1:", "Schritt 2:", "Étape 1", "K&F CONCEPT")
+WESTERN_GLUE_NEXT = {"step", "schritt", "étape", "etape", "paso", "passo", "no.", "nr.", "n°", "k&f", "k＆f"}
 
 # Common Chinese e-commerce / photography semantic phrases (kept intact when wrapping)
 CN_PHRASES = sorted([
@@ -63,8 +63,10 @@ CN_PHRASES = sorted([
     "步骤 1", "步骤 2", "步骤 3", "步骤1", "步骤2", "步骤3",
 ], key=len, reverse=True)
 CN_PHRASE_RE = re.compile(
-    "|".join(re.escape(p) for p in CN_PHRASES)
-    + r"|[A-Za-z0-9][A-Za-z0-9.\-+/:°×*]*|\d+\s*[层片倍秒帧度KHP]+|."
+    r"K\s*[&＆]\s*F\s+CONCEPT|"
+    + "|".join(re.escape(p) for p in CN_PHRASES)
+    + r"|[A-Za-z0-9][A-Za-z0-9.\-+/:°×*]*|\d+\s*[层片倍秒帧度KHP]+|.",
+    re.I,
 )
 CN_LEADING_BREAK_CHARS = set("把让与和及或但不无全可就能用")
 JP_PARTICLE_END_CHARS = set("はがをにでともへのや")
@@ -222,8 +224,8 @@ def _candidate_splits_western(text: str, lang: str = "US") -> List[Tuple[str, st
 
 def _tokenize_cjk(text: str, lang: str) -> List[str]:
     if lang == "JP":
-        # Keep alphanumeric codes, katakana loanwords, and kanji compounds atomic
-        toks = re.findall(r"[A-Za-z0-9][A-Za-z0-9.\-+]*|[ァ-ヶー]+|[一-龯々]+|[ぁ-ん]+|.", text)
+        # Keep brand name, alphanumeric codes, katakana loanwords, and kanji compounds atomic
+        toks = re.findall(r"K\s*[&＆]\s*F\s+CONCEPT|[A-Za-z0-9][A-Za-z0-9.\-+]*|[ァ-ヶー]+|[一-龯々]+|[ぁ-ん]+|.", text, re.I)
     else:
         toks = CN_PHRASE_RE.findall(text)
     return [t for t in toks if t]
