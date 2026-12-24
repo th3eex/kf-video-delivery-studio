@@ -335,22 +335,30 @@
                     <button class="snap-btn" data-snap="top-center" title="居中贴安全框顶边">顶中</button>
                   </div>
                 </div>
+                <div id="multi-align-bar" class="multi-align-bar hidden">
+                  <span class="snap-label">多条队列</span>
+                  <div class="multi-align-btns">
+                    <button id="btn-dist-h" class="snap-btn" title="将已选的 2/3/4 条字幕按列等距居中分布并拉平同一高度（如左/中/右三列对比，不受安全框限制）">⫼ 水平均分列</button>
+                    <button id="btn-align-y" class="snap-btn" title="保持各自左右位置不变，将已选字幕拉齐到与当前高亮字幕同一水平高度">═ 水平拉齐</button>
+                    <button id="btn-align-x" class="snap-btn" title="保持各自上下高度不变，将已选字幕对齐到与当前高亮字幕同一垂直线">‖ 垂直拉齐</button>
+                  </div>
+                </div>
                 <div class="editor-controls">
                   <div class="ctrl-item">
                     <label>字号微调 <span id="lbl-font-scale" class="resettable-val" title="双击恢复默认 100%">100%</span></label>
                     <div class="ctrl-inline">
-                      <input id="rng-font-scale" type="range" min="0.7" max="1.25" step="0.02" value="1.0" title="双击滑条恢复默认 100%" />
+                      <input id="rng-font-scale" type="range" min="0.55" max="1.35" step="0.02" value="1.0" title="双击滑条恢复默认 100%" />
                       <button id="btn-apply-lang-scale" class="btn btn-ghost btn-xs" title="将该字号比例应用到全片所有字幕（受同步全7语种开关控制）">应用全片</button>
                     </div>
                   </div>
                   <div class="ctrl-row">
                     <div class="ctrl-item">
                       <label>微调水平 <span id="lbl-off-x" class="resettable-val" title="双击归零 (0%)">0%</span></label>
-                      <input id="rng-off-x" type="range" min="-0.3" max="0.3" step="0.01" value="0" title="双击滑条归零 (0%)" />
+                      <input id="rng-off-x" type="range" min="-0.5" max="0.5" step="0.01" value="0" title="双击滑条归零 (0%)，手动偏移自动解除安全框阻挡" />
                     </div>
                     <div class="ctrl-item">
                       <label>微调垂直 <span id="lbl-off-y" class="resettable-val" title="双击归零 (0%)">0%</span></label>
-                      <input id="rng-off-y" type="range" min="-0.3" max="0.3" step="0.01" value="0" title="双击滑条归零 (0%)" />
+                      <input id="rng-off-y" type="range" min="-0.85" max="0.85" step="0.01" value="0" title="双击滑条归零 (0%)，手动偏移自动解除安全框阻挡" />
                     </div>
                   </div>
                 </div>
@@ -367,6 +375,7 @@
                 </div>
                 <span id="native-ratio-pill" class="status-pill hidden">原生竖版直出</span>
                 <div class="preview-meta">
+                  <button id="btn-pick-sub-pos" class="btn btn-secondary btn-xs pick-pos-btn" title="开启后直接点击预览画面任意位置，即可将当前字幕精确放到该处（不受安全框阻挡，配合放大镜可像素级点位）">🎯 点图定位</button>
                   <div class="preview-zoom-group" id="preview-zoom-group" title="放大预览画布精调细节（支持滚轮缩放、鼠标拖拽平移、双击还原）">
                     <button class="zoom-btn active" data-zoom="1">适配</button>
                     <button class="zoom-btn" data-zoom="1.5">150%</button>

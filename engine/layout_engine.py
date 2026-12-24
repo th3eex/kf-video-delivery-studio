@@ -501,6 +501,14 @@ def compute_subtitle_layout(
         base_size = base_1080 * (canvas_w / 1000.0) * 1.06
         max_box_w = canvas_w * 0.84
 
+    # Column width override for multi-column horizontal distribution (e.g. 2-col / 3-col comparison titles)
+    if override.get("free_max_w_pct"):
+        try:
+            col_pct = max(0.16, min(0.95, float(override["free_max_w_pct"])))
+            max_box_w = min(max_box_w, canvas_w * col_pct)
+        except Exception:
+            pass
+
     user_scale = float(override.get("font_scale", 1.0))
     base_size *= user_scale
 
@@ -606,13 +614,15 @@ def compute_subtitle_layout(
                 auto_scale_pct = 78
                 chosen_lines = _wrap_semantic_n_lines(single, lang, max_box_w, family, weight, chosen_size, measurer)
 
-    # Layer 4: Coordinate mapping, right-align fix, & safe-zone snapping
+    # Layer 4: Coordinate mapping, right-align fix, free positioning, & safe-zone snapping
     dx_pct = float(override.get("offset_x_pct", 0.0))
     dy_pct = float(override.get("offset_y_pct", 0.0))
     snap = (override.get("snap_preset") or "").strip()
     explicit_align = (override.get("align") or "").strip().lower()
     if explicit_align not in ("left", "center", "right"):
         explicit_align = ""
+    has_free_pos = (override.get("free_x") is not None) and (override.get("free_y") is not None)
+    manual_moved = has_free_pos or abs(dx_pct) > 1e-6 or abs(dy_pct) > 1e-6
 
     # Safe box margins matching UI safe-guides (16:9: 6% X / 8% bottom / 6% top; 3:4: 8% X / 7% Y; 9:16: 6-14% X / 8% top)
     safe_left = canvas_w * (0.06 if ratio != "3:4" else 0.08)
@@ -620,7 +630,23 @@ def compute_subtitle_layout(
     safe_top = canvas_h * (0.06 if ratio == "16:9" else (0.07 if ratio == "3:4" else 0.08))
     safe_bottom = canvas_h * (0.92 if ratio != "9:16" else 0.80)
 
-    if snap:
+    if has_free_pos:
+        # Direct click-to-place or multi-column distributed/aligned positioning (unrestricted by safe-zone bounce!)
+        fx = float(override.get("free_x", 0.5))
+        fy = float(override.get("free_y", 0.5))
+        x = fx * canvas_w + dx_pct * canvas_w
+        y = fy * canvas_h + dy_pct * canvas_h
+        out_align = explicit_align or "center"
+        f_anchor = (override.get("free_anchor") or "").strip().lower()
+        if f_anchor in ("bottom-left", "bottom-center", "bottom-right", "middle-left", "center", "middle-right", "top-left", "top-center", "top-right"):
+            anchor = f_anchor
+        elif out_align == "left":
+            anchor = "middle-left"
+        elif out_align == "right":
+            anchor = "middle-right"
+        else:
+            anchor = "center"
+    elif snap:
         # One-click snap strictly aligned to the safe frame!
         snap_map = {
             "bottom-left":   (safe_left, safe_bottom, "left", "bottom-left"),
@@ -718,7 +744,7 @@ def compute_subtitle_layout(
             risk_level = "warn"
         risk_reasons.append("非底部自定义位置（侧边避让镜头），建议预览确认不遮挡产品")
 
-    return {
+    out_dict = {
         "text": "\n".join(chosen_lines),
         "lines": chosen_lines,
         "line_count": len(chosen_lines),
@@ -733,6 +759,11 @@ def compute_subtitle_layout(
         "risk_level": risk_level,
         "risk_reasons": risk_reasons,
     }
+    if manual_moved:
+        # User explicitly positioned/offset this subtitle: relax safe-zone bounce to 1% edge-only guard!
+        out_dict["safe_margin_x"] = round(canvas_w * 0.01, 1)
+        out_dict["safe_margin_y"] = round(canvas_h * 0.01, 1)
+    return out_dict
 
 
 def analyze_project_risks(

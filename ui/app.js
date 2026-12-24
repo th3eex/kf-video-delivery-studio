@@ -40,6 +40,7 @@ const state = {
   previewPanX: 0,
   previewPanY: 0,
   shotPanelCollapsed: false,
+  pickPosMode: false,
   previewTimer: null,
   uiSaveTimer: null,
 };
@@ -1109,6 +1110,8 @@ function renderReviewStage() {
     $$("#snap-preset-btns .snap-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.snap === activeSnap);
     });
+    const multiAlignBar = $("#multi-align-bar");
+    if (multiAlignBar) multiAlignBar.classList.toggle("hidden", !isMultiSub);
 
     const inhIntl = $("#btn-inherit-intl");
     const inhAll = $("#btn-inherit-all");
@@ -2006,8 +2009,15 @@ function bindEvents() {
       }
     }
 
-    // Esc: collapse multi-selection back to single active shot or subtitle
+    // Esc: exit pick-pos mode, or collapse multi-selection back to single active shot or subtitle
     if (e.key === "Escape" && !isEditingText) {
+      if (state.pickPosMode) {
+        state.pickPosMode = false;
+        $("#btn-pick-sub-pos")?.classList.remove("active");
+        $("#preview-canvas-wrap")?.classList.remove("pick-pos-mode");
+        showToast("已退出点图定位模式", 1400);
+        return;
+      }
       if (isVertReframe && state.selectedShotIds.size > 1) {
         state.selectedShotIds = new Set(state.reviewShotId ? [state.reviewShotId] : []);
         renderShotPanel();
@@ -2241,6 +2251,38 @@ function bindEvents() {
     };
   });
 
+  const runMultiAlign = async (mode) => {
+    if (!state.project) return;
+    const targetIds = getSelectedSubIds();
+    if (targetIds.length < 2) {
+      showToast("请先用 Cmd/Shift 多选至少 2 条字幕", 2200);
+      return;
+    }
+    try {
+      const res = await api("/api/project/align-subtitles", {
+        sub_ids: targetIds,
+        active_sub_id: state.reviewSubId,
+        lang: state.reviewLang,
+        ratio: state.reviewRatio,
+        mode,
+        sync_layout_all_langs: state.syncLayoutAllLangs,
+      });
+      state.project = res.project;
+      if (res.saved_at) markAutoSaved(res.saved_at);
+      updateUndoButtons(res.undo);
+      renderProjectSummary();
+      renderReviewStage();
+      requestPreview(true);
+      const scope = state.syncLayoutAllLangs ? "全 7 语种" : state.reviewLang;
+      showToast(`✓ 已完成 ${res.label}（${state.reviewRatio} · ${scope} · 已解除安全框阻挡，Cmd+Z 可撤销）`, 3000);
+    } catch (e) {
+      showToast("队列对齐失败: " + e.message, 3500);
+    }
+  };
+  $("#btn-dist-h").onclick = () => runMultiAlign("distribute_h");
+  $("#btn-align-y").onclick = () => runMultiAlign("align_y");
+  $("#btn-align-x").onclick = () => runMultiAlign("align_x");
+
   $("#chk-sub-enabled").addEventListener("change", (ev) => {
     saveCurrentSubtitleEdit({ enabled: ev.target.checked });
   });
@@ -2333,10 +2375,23 @@ function bindEvents() {
     };
   });
 
+  const setPickPosMode = (on) => {
+    state.pickPosMode = Boolean(on);
+    $("#btn-pick-sub-pos")?.classList.toggle("active", state.pickPosMode);
+    $("#preview-canvas-wrap")?.classList.toggle("pick-pos-mode", state.pickPosMode);
+  };
+  $("#btn-pick-sub-pos").onclick = () => {
+    setPickPosMode(!state.pickPosMode);
+    if (state.pickPosMode) {
+      showToast("已开启点图定位：直接点击预览画面任意位置即可摆放当前字幕（按 Esc 退出）", 2800);
+    }
+  };
+
   (() => {
     const wrap = $("#preview-canvas-wrap");
     if (!wrap) return;
     let panning = false;
+    let moved = false;
     let sx = 0, sy = 0, bx = 0, by = 0;
     wrap.addEventListener("wheel", (ev) => {
       ev.preventDefault();
@@ -2345,6 +2400,7 @@ function bindEvents() {
       applyPreviewTransform();
     }, { passive: false });
     wrap.addEventListener("dblclick", () => {
+      if (state.pickPosMode) return;
       if (state.previewZoom > 1.05) {
         resetPreviewZoom();
       } else {
@@ -2353,24 +2409,54 @@ function bindEvents() {
       }
     });
     wrap.addEventListener("mousedown", (ev) => {
-      if (ev.button !== 0 || state.previewZoom <= 1.01) return;
-      panning = true;
+      if (ev.button !== 0) return;
       sx = ev.clientX;
       sy = ev.clientY;
       bx = state.previewPanX;
       by = state.previewPanY;
-      wrap.classList.add("dragging");
+      moved = false;
+      panning = state.previewZoom > 1.01;
+      if (panning) wrap.classList.add("dragging");
+
       const onMove = (me) => {
+        const dx = me.clientX - sx;
+        const dy = me.clientY - sy;
+        if (Math.hypot(dx, dy) >= 4) moved = true;
         if (!panning) return;
-        state.previewPanX = bx + (me.clientX - sx);
-        state.previewPanY = by + (me.clientY - sy);
+        state.previewPanX = bx + dx;
+        state.previewPanY = by + dy;
         applyPreviewTransform();
       };
-      const onUp = () => {
+      const onUp = (ue) => {
         panning = false;
         wrap.classList.remove("dragging");
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
+
+        if (state.pickPosMode && !moved && state.project && state.reviewSubId) {
+          const img = $("#preview-img");
+          if (!img) return;
+          const rect = img.getBoundingClientRect();
+          if (rect.width > 10 && rect.height > 10 &&
+              ue.clientX >= rect.left && ue.clientX <= rect.right &&
+              ue.clientY >= rect.top && ue.clientY <= rect.bottom) {
+            const nx = Math.max(0.02, Math.min(0.98, (ue.clientX - rect.left) / rect.width));
+            const ny = Math.max(0.02, Math.min(0.98, (ue.clientY - rect.top) / rect.height));
+            $("#rng-off-x").value = "0";
+            $("#lbl-off-x").textContent = "0%";
+            $("#rng-off-y").value = "0";
+            $("#lbl-off-y").textContent = "0%";
+            saveCurrentSubtitleEdit({
+              free_x: Number(nx.toFixed(4)),
+              free_y: Number(ny.toFixed(4)),
+              offset_x_pct: 0,
+              offset_y_pct: 0,
+              snap_preset: "",
+              follow_16x9: false,
+            });
+            showToast(`🎯 已定位至 (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%)（不受安全框阻挡）`, 1800);
+          }
+        }
       };
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseup", onUp);

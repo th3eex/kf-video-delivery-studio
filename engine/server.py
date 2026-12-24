@@ -29,7 +29,7 @@ from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from .config import (
@@ -52,7 +52,7 @@ from .config import (
     save_settings,
 )
 from .fcpxml_parser import parse_timeline_file
-from .layout_engine import TextMeasurer, analyze_project_risks
+from .layout_engine import TextMeasurer, analyze_project_risks, compute_subtitle_layout
 from .logger import LOGGER, LOGS_DIR, collect_diagnostics, load_version_info
 from .renderer import (
     detect_scene_shots,
@@ -801,6 +801,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                         undo_lbl = f"{batch_prefix}重置 {ratio} 排版 ({lang})"
                     elif "text" in body:
                         undo_lbl = f"编辑字幕文案 ({lang})"
+                    elif "free_x" in body or "free_y" in body:
+                        undo_lbl = f"{batch_prefix}{ratio} 点图自由定位"
                     elif "follow_16x9" in body:
                         undo_lbl = f"{batch_prefix}{'开启' if body.get('follow_16x9') else '关闭'}跟随 16:9 位置与比例"
                     elif "snap_preset" in body:
@@ -855,12 +857,33 @@ class StudioHandler(BaseHTTPRequestHandler):
                                 # Text edits stay on single active subtitle & language
                                 if (not is_batch) and "text" in body:
                                     sub.setdefault("overrides", {}).setdefault(lang, {})["text"] = body["text"]
-                                # Layout changes (snap, alignment, offsets, font scale, follow_16x9) are strictly isolated per ratio!
-                                layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align", "follow_16x9")
+                                # Layout changes (snap, alignment, offsets, font scale, follow_16x9, free_x/y) are strictly isolated per ratio!
+                                layout_keys = (
+                                    "font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align",
+                                    "follow_16x9", "free_x", "free_y", "free_anchor", "free_max_w_pct",
+                                )
                                 if any(k in body for k in layout_keys):
                                     for lg in target_langs:
                                         for r_item in target_ratios:
                                             rl = ensure_ratio_layout(sub, lg, r_item)
+                                            if "free_x" in body and body["free_x"] is not None:
+                                                rl["free_x"] = round(max(0.01, min(0.99, float(body["free_x"]))), 4)
+                                                rl.pop("follow_16x9", None)
+                                                rl["snap_preset"] = ""
+                                            if "free_y" in body and body["free_y"] is not None:
+                                                rl["free_y"] = round(max(0.01, min(0.99, float(body["free_y"]))), 4)
+                                                rl.pop("follow_16x9", None)
+                                                rl["snap_preset"] = ""
+                                            if "free_anchor" in body:
+                                                if body["free_anchor"]:
+                                                    rl["free_anchor"] = str(body["free_anchor"])
+                                                else:
+                                                    rl.pop("free_anchor", None)
+                                            if "free_max_w_pct" in body:
+                                                if body["free_max_w_pct"]:
+                                                    rl["free_max_w_pct"] = float(body["free_max_w_pct"])
+                                                else:
+                                                    rl.pop("free_max_w_pct", None)
                                             if "follow_16x9" in body:
                                                 en = bool(body["follow_16x9"])
                                                 if en:
@@ -870,6 +893,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                                                     rl["offset_y_pct"] = 0.0
                                                     rl["font_scale"] = 1.0
                                                     rl.pop("align", None)
+                                                    rl.pop("free_x", None)
+                                                    rl.pop("free_y", None)
+                                                    rl.pop("free_anchor", None)
+                                                    rl.pop("free_max_w_pct", None)
                                                 else:
                                                     rl.pop("follow_16x9", None)
                                             if font_scale is not None:
@@ -882,6 +909,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                                                 rl["snap_preset"] = body["snap_preset"] or ""
                                                 if body["snap_preset"]:
                                                     rl.pop("follow_16x9", None)
+                                                    rl.pop("free_x", None)
+                                                    rl.pop("free_y", None)
+                                                    rl.pop("free_anchor", None)
+                                                    rl.pop("free_max_w_pct", None)
                                                 if "align" not in body:
                                                     rl.pop("align", None)
                                             if "align" in body:
@@ -1221,7 +1252,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                     scope = str(body.get("scope") or "intl").strip().lower()
                     target_langs = TARGET_LANGS if scope == "all" else ["US", "DE", "JP", "ES", "IT", "FR"]
 
-                    layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align", "follow_16x9")
+                    layout_keys = (
+                        "font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align",
+                        "follow_16x9", "free_x", "free_y", "free_anchor", "free_max_w_pct",
+                    )
                     scope_label = "全 7 语种" if scope == "all" else "海外 6 语种"
                     if len(target_subs) == 1:
                         undo_title = f"继承第 {target_subs[0]['index']} 条（{source_lang}）至{scope_label}"
@@ -1270,6 +1304,166 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "sub_count": len(target_subs),
                         "target_count": len(target_langs),
                         "scope_label": scope_label,
+                    })
+                return
+
+            if p == "/api/project/align-subtitles":
+                with STATE.lock:
+                    proj = STATE.current_project
+                    if not proj:
+                        raise ValueError("尚未加载项目")
+                    raw_sub_ids = body.get("sub_ids") or []
+                    target_ids = [str(x) for x in raw_sub_ids if x]
+                    target_subs = [s for s in proj.get("subtitles", []) if s["id"] in set(target_ids)]
+                    if len(target_subs) < 2:
+                        raise ValueError("请至少多选 2 条字幕后再执行队列对齐")
+
+                    active_sub_id = str(body.get("active_sub_id") or target_subs[0]["id"])
+                    lang = str(body.get("lang") or "US").strip().upper()
+                    ratio = str(body.get("ratio") or "16:9").strip()
+                    mode = str(body.get("mode") or "distribute_h").strip().lower()
+                    sync_all = bool(body.get("sync_layout_all_langs", True))
+                    target_langs = TARGET_LANGS if sync_all else [lang]
+
+                    is_native_vert = proj.get("project_mode") == "vertical_native"
+                    if is_native_vert:
+                        cw = int(proj["video"]["width"])
+                        ch = int(proj["video"]["height"])
+                    elif ratio == "3:4":
+                        cw, ch = 1500, 2000
+                    elif ratio == "9:16":
+                        cw, ch = 1080, 1920
+                    else:
+                        cw, ch = 3840, 2160
+
+                    shots = proj.get("shots", [])
+                    fonts = STATE.settings.get("fonts", {})
+                    fcfg = fonts.get(lang, fonts.get("US", {}))
+
+                    def _shot_at(ts: float) -> Tuple[str, float]:
+                        for sh in shots:
+                            if sh["start"] <= ts <= sh["end"]:
+                                return sh.get("mode", "crop"), float(sh.get("scale", 1.0) or 1.0)
+                        return "crop", 1.0
+
+                    # Compute actual current rendered coordinates for every selected subtitle
+                    cur_coords: Dict[str, Dict[str, Any]] = {}
+                    for s in target_subs:
+                        mid_ts = (float(s["start"]) + float(s["end"])) / 2.0
+                        sh_m, sh_sc = ("crop", 1.0) if is_native_vert else _shot_at(mid_ts)
+                        lay = compute_subtitle_layout(
+                            text=s["texts"].get(lang, ""),
+                            lang=lang,
+                            canvas_w=cw,
+                            canvas_h=ch,
+                            ratio=ratio,
+                            fcp_x=s["fcp_x"],
+                            fcp_y=s["fcp_y"],
+                            align=s["align"],
+                            is_custom_pos=s.get("is_custom_pos", False),
+                            font_cfg=fcfg,
+                            measurer=STATE.measurer,
+                            override=s.get("overrides", {}).get(lang, {}),
+                            concurrent_count=int(s.get("concurrent_count", 1)),
+                            concurrent_slot=int(s.get("concurrent_slot", 0)),
+                            shot_mode=sh_m,
+                            native_vertical=is_native_vert,
+                            shot_scale=sh_sc,
+                        )
+                        cur_coords[s["id"]] = {
+                            "nx": max(0.02, min(0.98, float(lay["x"]) / float(cw))),
+                            "ny": max(0.02, min(0.98, float(lay["y"]) / float(ch))),
+                            "anchor": lay.get("anchor", "center"),
+                            "align": lay.get("align", "center"),
+                            "shot_mode": sh_m,
+                        }
+
+                    ref_info = cur_coords.get(active_sub_id) or cur_coords[target_subs[0]["id"]]
+                    mode_names = {
+                        "distribute_h": f"水平均分 {len(target_subs)} 列",
+                        "align_y": f"水平拉齐 {len(target_subs)} 条字幕",
+                        "align_x": f"垂直拉齐 {len(target_subs)} 条字幕",
+                    }
+                    STATE.push_undo(f"{ratio} {mode_names.get(mode, '队列对齐')}")
+
+                    layout_keys = (
+                        "font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align",
+                        "follow_16x9", "free_x", "free_y", "free_anchor", "free_max_w_pct",
+                    )
+
+                    def set_ratio_layout(sub_obj: Dict[str, Any], lg_key: str, patch: Dict[str, Any]) -> None:
+                        ov = sub_obj.setdefault("overrides", {}).setdefault(lg_key, {})
+                        if "layouts" not in ov or not isinstance(ov.get("layouts"), dict):
+                            leg = {k: ov.pop(k) for k in layout_keys if k in ov}
+                            ov["layouts"] = {"16:9": leg} if leg else {}
+                        rl = ov["layouts"].setdefault(ratio, {})
+                        rl.pop("follow_16x9", None)
+                        rl["snap_preset"] = ""
+                        rl["offset_x_pct"] = 0.0
+                        rl["offset_y_pct"] = 0.0
+                        for k, v in patch.items():
+                            if v is None:
+                                rl.pop(k, None)
+                            else:
+                                rl[k] = v
+
+                    if mode == "distribute_h":
+                        # Sort selected subtitles left-to-right (by current x, then subtitle index)
+                        ordered = sorted(target_subs, key=lambda s: (round(cur_coords[s["id"]]["nx"], 3), s["index"]))
+                        k = len(ordered)
+                        target_ny = ref_info["ny"]
+                        # If still near default vertical top margin in fit_blur mode, place cleanly right above the embedded 16:9 picture!
+                        if (not is_native_vert) and ratio in ("3:4", "9:16") and ref_info["shot_mode"] == "fit_blur" and target_ny < 0.22:
+                            fg_h = round(cw * 9.0 / 16.0)
+                            inner_top = ((ch - fg_h) / 2.0) / float(ch)
+                            target_ny = max(0.10, round(inner_top - 0.012, 4))
+                        col_w_pct = round(0.94 / float(k), 3)
+                        for idx_col, s in enumerate(ordered):
+                            fx = round((idx_col + 0.5) / float(k), 4)
+                            patch = {
+                                "free_x": fx,
+                                "free_y": round(target_ny, 4),
+                                "free_anchor": "bottom-center",
+                                "align": "center",
+                                "free_max_w_pct": col_w_pct,
+                            }
+                            for lg_k in target_langs:
+                                set_ratio_layout(s, lg_k, patch)
+                    elif mode == "align_y":
+                        target_ny = round(ref_info["ny"], 4)
+                        target_anchor = ref_info["anchor"]
+                        for s in target_subs:
+                            info = cur_coords[s["id"]]
+                            patch = {
+                                "free_x": round(info["nx"], 4),
+                                "free_y": target_ny,
+                                "free_anchor": target_anchor,
+                                "align": info["align"],
+                            }
+                            for lg_k in target_langs:
+                                set_ratio_layout(s, lg_k, patch)
+                    elif mode == "align_x":
+                        target_nx = round(ref_info["nx"], 4)
+                        target_anchor = ref_info["anchor"]
+                        target_align = ref_info["align"]
+                        for s in target_subs:
+                            info = cur_coords[s["id"]]
+                            patch = {
+                                "free_x": target_nx,
+                                "free_y": round(info["ny"], 4),
+                                "free_anchor": target_anchor,
+                                "align": target_align,
+                            }
+                            for lg_k in target_langs:
+                                set_ratio_layout(s, lg_k, patch)
+
+                    proj["risk"] = analyze_project_risks(proj["subtitles"], STATE.settings["fonts"], STATE.measurer)
+                    saved_at = STATE.persist_session()
+                    self._send_json({
+                        "project": proj,
+                        "saved_at": saved_at,
+                        "undo": STATE.undo_meta(),
+                        "label": mode_names.get(mode, "队列对齐"),
                     })
                 return
 

@@ -1156,6 +1156,27 @@ input:focus, textarea:focus, select:focus {
   text-align: center;
   padding: 4px 6px;
 }
+.multi-align-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.multi-align-btns {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  flex: 1;
+}
+.multi-align-btns .snap-btn {
+  border-color: rgba(242, 109, 33, 0.45);
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 4px 2px;
+}
+.multi-align-btns .snap-btn:hover {
+  background: var(--accent);
+  color: #fff;
+}
 .snap-bar {
   display: flex;
   align-items: center;
@@ -1295,6 +1316,15 @@ input:focus, textarea:focus, select:focus {
   flex: 1 1 56%;
   min-height: 320px;
   max-height: clamp(320px, 50vh, 520px);
+}
+.pick-pos-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.preview-canvas-wrap.pick-pos-mode {
+  cursor: crosshair !important;
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 .preview-canvas-wrap.zoomed {
   cursor: grab;
