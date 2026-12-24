@@ -29,6 +29,12 @@ struct MeasureResultItem: Codable {
     let height: Double
 }
 
+struct LineStyleItem: Codable {
+    let text: String
+    let font_size: Double
+    let font_weight: String?
+}
+
 struct RenderItem: Codable {
     let id: String
     let text: String
@@ -38,6 +44,7 @@ struct RenderItem: Codable {
     let font_family: String
     let font_weight: String?
     let font_size: Double
+    let line_styles: [LineStyleItem]?
     let x: Double
     let y: Double
     let align: String         // "left" | "center" | "right"
@@ -58,48 +65,108 @@ struct RenderRequest: Codable {
 func resolveFont(family: String, weight: String?, size: CGFloat) -> NSFont {
     let w = (weight ?? "heavy").lowercased()
     var targetWeight: NSFont.Weight = .heavy
+    var isLightOrReg = false
+    var isMed = false
     if w.contains("black") { targetWeight = .black }
     else if w.contains("heavy") || w.contains("extrabold") { targetWeight = .heavy }
+    else if w.contains("semibold") || w.contains("demibold") { targetWeight = .semibold; isMed = true }
     else if w.contains("bold") { targetWeight = .bold }
-    else if w.contains("semibold") { targetWeight = .semibold }
-    else if w.contains("medium") { targetWeight = .medium }
-    else if w.contains("regular") { targetWeight = .regular }
+    else if w.contains("medium") { targetWeight = .medium; isMed = true }
+    else if w.contains("light") || w.contains("thin") { targetWeight = .light; isLightOrReg = true }
+    else if w.contains("regular") || w.contains("normal") || w.contains("book") { targetWeight = .regular; isLightOrReg = true }
 
-    // Candidate PostScript / family names ordered by fidelity
+    // Candidate PostScript / family names ordered by fidelity AND matching requested weight!
     var candidates: [String] = []
     let lf = family.lowercased()
     if lf.contains("source han") || lf.contains("noto sans cjk") || lf.contains("sc") || lf.contains("cn") {
-        candidates = [
-            "SourceHanSansCN-Heavy",
-            "SourceHanSansSC-Heavy",
-            "Source Han Sans CN Heavy",
-            "Source Han Sans CN",
-            "NotoSansCJKsc-Black",
-            "NotoSansCJKsc-Bold",
-            "PingFangSC-Semibold",
-            "HiraginoSansGB-W6",
-            "STHeitiSC-Medium"
-        ]
+        if isLightOrReg {
+            candidates = [
+                "SourceHanSansCN-Regular",
+                "SourceHanSansCN-Normal",
+                "SourceHanSansSC-Regular",
+                "Source Han Sans CN Regular",
+                "NotoSansCJKsc-Regular",
+                "PingFangSC-Regular",
+                "HiraginoSansGB-W3",
+                "STHeitiSC-Light"
+            ]
+        } else if isMed {
+            candidates = [
+                "SourceHanSansCN-Medium",
+                "SourceHanSansSC-Medium",
+                "Source Han Sans CN Medium",
+                "NotoSansCJKsc-Medium",
+                "PingFangSC-Medium",
+                "HiraginoSansGB-W6"
+            ]
+        } else {
+            candidates = [
+                "SourceHanSansCN-Heavy",
+                "SourceHanSansSC-Heavy",
+                "Source Han Sans CN Heavy",
+                "SourceHanSansCN-Bold",
+                "NotoSansCJKsc-Black",
+                "NotoSansCJKsc-Bold",
+                "PingFangSC-Semibold",
+                "HiraginoSansGB-W6",
+                "STHeitiSC-Medium"
+            ]
+        }
     } else if lf.contains("jp") || lf.contains("hiragino") {
-        candidates = [
-            "NotoSansJP-ExtraBold",
-            "NotoSansJP-Black",
-            "NotoSansJP-Bold",
-            "SourceHanSansJP-Heavy",
-            "HiraginoSans-W8",
-            "HiraginoSans-W7",
-            "HiraginoSans-W6",
-            "HiraKakuProN-W6"
-        ]
+        if isLightOrReg {
+            candidates = [
+                "NotoSansJP-Regular",
+                "SourceHanSansJP-Regular",
+                "HiraginoSans-W3",
+                "HiraginoSans-W4",
+                "HiraKakuProN-W3"
+            ]
+        } else if isMed {
+            candidates = [
+                "NotoSansJP-Medium",
+                "NotoSansJP-SemiBold",
+                "SourceHanSansJP-Medium",
+                "HiraginoSans-W5",
+                "HiraKakuProN-W6"
+            ]
+        } else {
+            candidates = [
+                "NotoSansJP-ExtraBold",
+                "NotoSansJP-Black",
+                "NotoSansJP-Bold",
+                "SourceHanSansJP-Heavy",
+                "HiraginoSans-W8",
+                "HiraginoSans-W7",
+                "HiraginoSans-W6",
+                "HiraKakuProN-W6"
+            ]
+        }
     } else if lf.contains("montserrat") {
-        candidates = [
-            "Montserrat-ExtraBold",
-            "Montserrat-Black",
-            "Montserrat-Bold",
-            "Montserrat ExtraBold",
-            "Montserrat Bold",
-            "Montserrat"
-        ]
+        if isLightOrReg {
+            candidates = [
+                "Montserrat-Regular",
+                "Montserrat Regular",
+                "Montserrat-Medium",
+                "Montserrat"
+            ]
+        } else if isMed {
+            candidates = [
+                "Montserrat-Medium",
+                "Montserrat-SemiBold",
+                "Montserrat Medium",
+                "Montserrat-Regular",
+                "Montserrat"
+            ]
+        } else {
+            candidates = [
+                "Montserrat-ExtraBold",
+                "Montserrat-Black",
+                "Montserrat-Bold",
+                "Montserrat ExtraBold",
+                "Montserrat Bold",
+                "Montserrat"
+            ]
+        }
     } else {
         candidates = [family]
     }
@@ -109,12 +176,21 @@ func resolveFont(family: String, weight: String?, size: CGFloat) -> NSFont {
         if let f = NSFont(name: name, size: size) {
             return f
         }
-        // Try family lookup with bold/heavy traits
-        if let f = fm.font(withFamily: name, traits: [.boldFontMask], weight: 10, size: size) {
-            return f
-        }
-        if let f = fm.font(withFamily: name, traits: [.boldFontMask], weight: 9, size: size) {
-            return f
+        if isLightOrReg {
+            if let f = fm.font(withFamily: name, traits: [], weight: 5, size: size) {
+                return f
+            }
+        } else if isMed {
+            if let f = fm.font(withFamily: name, traits: [], weight: 7, size: size) {
+                return f
+            }
+        } else {
+            if let f = fm.font(withFamily: name, traits: [.boldFontMask], weight: 10, size: size) {
+                return f
+            }
+            if let f = fm.font(withFamily: name, traits: [.boldFontMask], weight: 9, size: size) {
+                return f
+            }
         }
     }
     return NSFont.systemFont(ofSize: size, weight: targetWeight)
@@ -199,24 +275,47 @@ func runRender(path: String) throws {
         NSRect(x: 0, y: 0, width: w, height: h).fill()
 
         let scaleFactor = CGFloat(h) / 1080.0
-        let font = resolveFont(family: item.font_family, weight: item.font_weight, size: CGFloat(item.font_size))
         let lineSpacing = CGFloat(item.line_spacing ?? Double(item.font_size * 0.22))
         let shadowBlur = CGFloat(item.shadow_blur ?? Double(10.0 * scaleFactor))
         let shadowOffX = CGFloat(item.shadow_offset_x ?? Double(3.5 * scaleFactor))
         let shadowOffY = CGFloat(item.shadow_offset_y ?? Double(-3.5 * scaleFactor))
         let shadowOpacity = CGFloat(item.shadow_opacity ?? 0.78)
 
-        let attrs = makeAttributes(
-            font: font,
-            align: item.align,
-            lineSpacing: lineSpacing,
-            shadowBlur: shadowBlur,
-            shadowOffX: shadowOffX,
-            shadowOffY: shadowOffY,
-            shadowOpacity: shadowOpacity
-        )
-
-        let attrStr = NSAttributedString(string: item.text, attributes: attrs)
+        let attrStr: NSAttributedString
+        if let lstyles = item.line_styles, !lstyles.isEmpty {
+            let mut = NSMutableAttributedString()
+            for (idx, ls) in lstyles.enumerated() {
+                let lFont = resolveFont(
+                    family: item.font_family,
+                    weight: ls.font_weight ?? item.font_weight,
+                    size: CGFloat(ls.font_size)
+                )
+                let lAttrs = makeAttributes(
+                    font: lFont,
+                    align: item.align,
+                    lineSpacing: lineSpacing,
+                    shadowBlur: shadowBlur,
+                    shadowOffX: shadowOffX,
+                    shadowOffY: shadowOffY,
+                    shadowOpacity: shadowOpacity
+                )
+                let suffix = (idx + 1 < lstyles.count) ? "\n" : ""
+                mut.append(NSAttributedString(string: ls.text + suffix, attributes: lAttrs))
+            }
+            attrStr = mut
+        } else {
+            let font = resolveFont(family: item.font_family, weight: item.font_weight, size: CGFloat(item.font_size))
+            let attrs = makeAttributes(
+                font: font,
+                align: item.align,
+                lineSpacing: lineSpacing,
+                shadowBlur: shadowBlur,
+                shadowOffX: shadowOffX,
+                shadowOffY: shadowOffY,
+                shadowOpacity: shadowOpacity
+            )
+            attrStr = NSAttributedString(string: item.text, attributes: attrs)
+        }
         let textBounds = attrStr.boundingRect(
             with: NSSize(width: CGFloat(w), height: CGFloat(h)),
             options: [.usesLineFragmentOrigin, .usesFontLeading]

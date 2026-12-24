@@ -382,6 +382,32 @@ def resolve_ratio_override(raw_override: Optional[Dict[str, Any]], ratio: str) -
     return merged
 
 
+def _split_primary_secondary_text(raw_text: str, tail_line_count: int = 1) -> Tuple[str, str]:
+    """Split a multi-line/multi-paragraph subtitle into (primary_headline, secondary_note) matching FCPXML mixed styles."""
+    text_s = (raw_text or "").strip()
+    if not text_s:
+        return "", ""
+
+    # 1. Explicit blank-line paragraph break (e.g. "Headline\nSub\n\nNote: ...")
+    paras = [p.strip() for p in re.split(r"\n\s*\n+", text_s) if p.strip()]
+    if len(paras) >= 2:
+        return "\n".join(paras[:-1]), paras[-1]
+
+    lines = [ln.strip() for ln in text_s.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return text_s, ""
+
+    # 2. Footnote/note marker starting on any line after line 0
+    note_pat = re.compile(r"^(\*|※|注\s*[:：]|note\s*[:：]|hinweis\s*[:：]|nota\s*[:：]|remarque\s*[:：]|ご注意|[（(].+[)）]$)", re.I)
+    for idx in range(1, len(lines)):
+        if note_pat.search(lines[idx]):
+            return "\n".join(lines[:idx]), "\n".join(lines[idx:])
+
+    # 3. Fallback: last `tail_line_count` explicit line(s)
+    k = max(1, min(len(lines) - 1, int(tail_line_count or 1)))
+    return "\n".join(lines[:-k]), "\n".join(lines[-k:])
+
+
 def compute_subtitle_layout(
     text: str,
     lang: str,
@@ -400,6 +426,9 @@ def compute_subtitle_layout(
     shot_mode: str = "crop",
     native_vertical: bool = False,
     shot_scale: float = 1.0,
+    xml_font_size: Optional[float] = None,
+    xml_font_weight: Optional[str] = None,
+    xml_secondary_style: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compute final lines, font size, pixel coordinates, anchor, and 3-color risk level."""
     raw_override = override
@@ -425,6 +454,9 @@ def compute_subtitle_layout(
             concurrent_slot=concurrent_slot,
             shot_mode="crop",
             native_vertical=False,
+            xml_font_size=xml_font_size,
+            xml_font_weight=xml_font_weight,
+            xml_secondary_style=xml_secondary_style,
         )
         if not lay16["text"]:
             return lay16
@@ -451,8 +483,18 @@ def compute_subtitle_layout(
         out_font_size = max(14.0, round(float(lay16["font_size"]) * scale_k * user_scale, 1))
         safe_mx = round(inner_x + fg_w * 0.06, 1) if abs(dx_pct) < 1e-6 else round(canvas_w * 0.015, 1)
         safe_my = round(canvas_h * 0.015, 1)
+        out_line_styles = None
+        if lay16.get("line_styles"):
+            out_line_styles = [
+                {
+                    "text": ls["text"],
+                    "font_size": max(12.0, round(float(ls["font_size"]) * scale_k * user_scale, 1)),
+                    "font_weight": ls.get("font_weight"),
+                }
+                for ls in lay16["line_styles"]
+            ]
 
-        return {
+        res_f16 = {
             "text": lay16["text"],
             "lines": lay16["lines"],
             "line_count": lay16["line_count"],
@@ -470,6 +512,9 @@ def compute_subtitle_layout(
             "risk_level": lay16["risk_level"],
             "risk_reasons": lay16["risk_reasons"],
         }
+        if out_line_styles:
+            res_f16["line_styles"] = out_line_styles
+        return res_f16
 
     raw_text = (override.get("text") if override.get("text") is not None else text) or ""
     raw_text = raw_text.strip()
@@ -483,10 +528,28 @@ def compute_subtitle_layout(
         weight = "ExtraBold"
         base_1080 = 44.0
 
+    # Honor FCPXML explicit per-title font weight (e.g. Regular / Medium / Light vs Heavy / Bold)
+    if xml_font_weight:
+        xw = str(xml_font_weight).strip().lower()
+        if xw in ("regular", "normal", "light", "thin"):
+            weight = "Regular"
+        elif xw in ("medium", "semibold"):
+            weight = "Medium"
+
+    # Honor FCPXML per-title relative font size (45pt is the standard FCP 1080p baseline, e.g. 55pt title -> 1.22x!)
+    xml_size_mul = 1.0
+    if xml_font_size is not None:
+        try:
+            xfs = float(xml_font_size)
+            if xfs >= 12.0:
+                xml_size_mul = max(0.60, min(1.65, xfs / 45.0))
+        except Exception:
+            pass
+
     # Scale font size proportionally to target canvas
     if ratio == "16:9":
         scale_h = canvas_h / 1080.0
-        base_size = base_1080 * scale_h
+        base_size = base_1080 * scale_h * xml_size_mul
         # Safe width box: narrower when two split-screen titles appear simultaneously
         if concurrent_count >= 2:
             max_box_w = canvas_w * 0.42
@@ -494,11 +557,11 @@ def compute_subtitle_layout(
             max_box_w = canvas_w * (0.48 if is_custom_pos else 0.72)
     elif ratio == "3:4":
         # Benchmark 1500x2000 top-center title (~64-68px)
-        base_size = base_1080 * (canvas_w / 1000.0) * 1.02
+        base_size = base_1080 * (canvas_w / 1000.0) * 1.02 * xml_size_mul
         max_box_w = canvas_w * 0.84
     else:  # 9:16 (1080x1920)
         # Benchmark 1080x1920 top-center title (~48-52px)
-        base_size = base_1080 * (canvas_w / 1000.0) * 1.06
+        base_size = base_1080 * (canvas_w / 1000.0) * 1.06 * xml_size_mul
         max_box_w = canvas_w * 0.84
 
     # Column width override for multi-column horizontal distribution (e.g. 2-col / 3-col comparison titles)
@@ -529,7 +592,7 @@ def compute_subtitle_layout(
             "risk_reasons": ["缺少该语种字幕译文"],
         }
 
-    # Check if user/translator explicitly put line breaks
+    # Check if user/translator explicitly put line breaks (and honor FCPXML mixed primary+secondary styles!)
     explicit_lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
     has_explicit_break = len(explicit_lines) >= 2
 
@@ -537,12 +600,54 @@ def compute_subtitle_layout(
     chosen_size = base_size
     auto_scale_pct = 100
     risk_reasons: List[str] = []
+    line_styles: Optional[List[Dict[str, Any]]] = None
 
     def max_line_width(lines: List[str], sz: float) -> float:
         return max((measurer.width(ln, family, weight, sz) for ln in lines), default=0.0)
 
+    # Handle FCPXML mixed primary (bold headline) + secondary (smaller Regular footnote) styles cleanly across all 7 languages!
+    mixed_handled = False
+    if xml_secondary_style and has_explicit_break:
+        prim_txt, sec_txt = _split_primary_secondary_text(raw_text, int(xml_secondary_style.get("tail_line_count", 1)))
+        if prim_txt and sec_txt:
+            sec_ratio = float(xml_secondary_style.get("size_ratio", 0.88))
+            sec_wt = str(xml_secondary_style.get("font_weight") or "Regular")
+            prim_raw_lines = [ln.strip() for ln in prim_txt.splitlines() if ln.strip()]
+            sec_raw_lines = [ln.strip() for ln in sec_txt.splitlines() if ln.strip()]
+            # Choose best scale so primary headline fits comfortably
+            for pct in (100, 95, 90, 85, 80, 78):
+                sz = base_size * (pct / 100.0)
+                if max_line_width(prim_raw_lines, sz) <= max_box_w:
+                    chosen_size = sz
+                    auto_scale_pct = pct
+                    break
+            else:
+                chosen_size = base_size * 0.78
+                auto_scale_pct = 78
+            sec_sz = max(14.0, round(chosen_size * sec_ratio, 1))
+            final_prim: List[str] = []
+            for ln in prim_raw_lines:
+                if measurer.width(ln, family, weight, chosen_size) > max_box_w:
+                    final_prim.extend(_wrap_semantic_n_lines(ln, lang, max_box_w, family, weight, chosen_size, measurer))
+                else:
+                    final_prim.append(ln)
+            final_sec: List[str] = []
+            for ln in sec_raw_lines:
+                if measurer.width(ln, family, sec_wt, sec_sz) > max_box_w:
+                    final_sec.extend(_wrap_semantic_n_lines(ln, lang, max_box_w, family, sec_wt, sec_sz, measurer))
+                else:
+                    final_sec.append(ln)
+            chosen_lines = final_prim + final_sec
+            line_styles = (
+                [{"text": ln, "font_size": round(chosen_size, 1), "font_weight": weight} for ln in final_prim]
+                + [{"text": ln, "font_size": sec_sz, "font_weight": sec_wt} for ln in final_sec]
+            )
+            mixed_handled = True
+
     # Pre-batch candidate widths at base_size to keep native CoreText calls ultra-fast
-    if has_explicit_break:
+    if mixed_handled:
+        pass
+    elif has_explicit_break:
         # Respect explicit breaks; step down size only if any explicit line exceeds safe width
         for pct in (100, 95, 90, 85, 80, 78):
             sz = base_size * (pct / 100.0)
@@ -759,6 +864,8 @@ def compute_subtitle_layout(
         "risk_level": risk_level,
         "risk_reasons": risk_reasons,
     }
+    if line_styles:
+        out_dict["line_styles"] = line_styles
     if manual_moved:
         # User explicitly positioned/offset this subtitle: relax safe-zone bounce to 1% edge-only guard!
         out_dict["safe_margin_x"] = round(canvas_w * 0.01, 1)
@@ -836,6 +943,9 @@ def analyze_project_risks(
                 override=ov,
                 concurrent_count=int(sub.get("concurrent_count", 1)),
                 concurrent_slot=int(sub.get("concurrent_slot", 0)),
+                xml_font_size=sub.get("font_size"),
+                xml_font_weight=sub.get("font_weight"),
+                xml_secondary_style=sub.get("xml_secondary_style"),
             )
             # Also check vertical risk for CN (3:4) and US (3:4 & 9:16)
             worst_level = lay_16["risk_level"]

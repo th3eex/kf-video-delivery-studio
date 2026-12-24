@@ -438,16 +438,107 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
                         else:
                             align = "left"
 
-                # Font metadata from text-style-def
+                # Parse ALL <text-style-def> definitions and per-run <text-style ref="..."> spans
+                def _norm_weight(face: str, bold_flag: str) -> str:
+                    f = (face or "").strip().lower()
+                    if "black" in f or "heavy" in f or "extrabold" in f or "ultra" in f:
+                        return "Heavy"
+                    if "semibold" in f or "demibold" in f:
+                        return "SemiBold"
+                    if "bold" in f:
+                        return "Bold"
+                    if "medium" in f:
+                        return "Medium"
+                    if "light" in f or "thin" in f or "extralight" in f:
+                        return "Light"
+                    if "regular" in f or "normal" in f or "book" in f:
+                        return "Bold" if bold_flag == "1" else "Regular"
+                    return "Heavy" if bold_flag == "1" else "Regular"
+
+                style_defs: Dict[str, Dict[str, Any]] = {}
+                for tsd in elem.findall(".//text-style-def"):
+                    tid = tsd.attrib.get("id", "")
+                    ts = tsd.find("text-style")
+                    if tid and ts is not None:
+                        try:
+                            fs = float(ts.attrib.get("fontSize", 45.0))
+                        except ValueError:
+                            fs = 45.0
+                        style_defs[tid] = {
+                            "font": ts.attrib.get("font", "Source Han Sans CN"),
+                            "font_size": fs,
+                            "font_weight": _norm_weight(ts.attrib.get("fontFace", ""), ts.attrib.get("bold", "")),
+                        }
+
+                # Fallback size from <param name="大小|Size"> if text-style-def lacks fontSize
+                param_size = None
+                for p in elem.findall("param"):
+                    if p.attrib.get("name", "") in ("大小", "Size") and p.attrib.get("value"):
+                        try:
+                            param_size = float(p.attrib["value"].split()[0])
+                        except ValueError:
+                            pass
+
+                styled_lines: List[Tuple[str, float, str, str]] = []
+                for tnode in elem.findall(".//text"):
+                    runs = tnode.findall("text-style")
+                    if runs:
+                        for run in runs:
+                            ref_id = run.attrib.get("ref", "")
+                            sd = style_defs.get(ref_id, {})
+                            r_font = sd.get("font", "Source Han Sans CN")
+                            r_size = float(sd.get("font_size", param_size or 45.0))
+                            r_weight = sd.get("font_weight", "Heavy")
+                            r_txt = "".join(run.itertext())
+                            for ln in r_txt.splitlines():
+                                sln = ln.strip()
+                                if sln:
+                                    styled_lines.append((sln, r_size, r_weight, r_font))
+                    else:
+                        txt = "".join(tnode.itertext()).strip()
+                        if txt:
+                            first_sd = next(iter(style_defs.values()), {})
+                            for ln in txt.splitlines():
+                                sln = ln.strip()
+                                if sln:
+                                    styled_lines.append((
+                                        sln,
+                                        float(first_sd.get("font_size", param_size or 45.0)),
+                                        first_sd.get("font_weight", "Heavy"),
+                                        first_sd.get("font", "Source Han Sans CN"),
+                                    ))
+
                 font_family = "Source Han Sans CN"
-                font_size = 45.0
-                ts_elem = elem.find(".//text-style-def/text-style")
-                if ts_elem is not None:
-                    font_family = ts_elem.attrib.get("font", font_family)
-                    try:
-                        font_size = float(ts_elem.attrib.get("fontSize", font_size))
-                    except ValueError:
-                        pass
+                font_size = float(param_size or 45.0)
+                font_weight = "Heavy"
+                xml_secondary_style: Optional[Dict[str, Any]] = None
+                if styled_lines:
+                    font_size = styled_lines[0][1]
+                    font_weight = styled_lines[0][2]
+                    font_family = styled_lines[0][3]
+                    # Detect mixed-style trailing footnote/sub-lines (e.g. 45pt Heavy headline + 40pt Regular note)
+                    if len(styled_lines) >= 2:
+                        last_sz = styled_lines[-1][1]
+                        last_wt = styled_lines[-1][2]
+                        if abs(last_sz - font_size) >= 1.5 or last_wt != font_weight:
+                            tail_cnt = 0
+                            for _, lsz, lwt, _ in reversed(styled_lines[1:]):
+                                if abs(lsz - last_sz) < 1.5 and lwt == last_wt:
+                                    tail_cnt += 1
+                                else:
+                                    break
+                            if tail_cnt > 0:
+                                xml_secondary_style = {
+                                    "font_size": round(last_sz, 2),
+                                    "font_weight": last_wt,
+                                    "size_ratio": round(max(0.55, min(1.3, last_sz / max(10.0, font_size))), 4),
+                                    "tail_line_count": tail_cnt,
+                                }
+                elif style_defs:
+                    first_sd = next(iter(style_defs.values()))
+                    font_family = first_sd["font"]
+                    font_size = first_sd["font_size"]
+                    font_weight = first_sd["font_weight"]
 
                 # Determine whether this subtitle sits in a custom non-bottom region (e.g. side avoidance)
                 is_custom_pos = fcp_y > -280.0
@@ -475,7 +566,9 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
                     "align": align,
                     "is_custom_pos": is_custom_pos,
                     "font_family": font_family,
-                    "font_size": font_size,
+                    "font_size": round(font_size, 2),
+                    "font_weight": font_weight,
+                    "xml_secondary_style": xml_secondary_style,
                 })
         elif ("片尾" in name or "ending" in name.lower() or "outro" in name.lower()) and dur > 0:
             t_val = round(float(tl), 3)

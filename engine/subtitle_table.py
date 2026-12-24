@@ -42,30 +42,66 @@ def _norm_text(s: str) -> str:
     return s.lower()
 
 
-def _match_lang_col(cell: str) -> str:
+def _match_lang_col_scored(cell: str) -> Tuple[str, int]:
+    """Match a header cell to a target language and return (lang, confidence_score).
+
+    Rejects long instruction/description cells (e.g. '用精简的文字...中文总字数不超过100字，英文总字数不超过90个词')
+    that happen to mention language names inside explanatory prose.
+    """
     raw = (cell or "").strip()
     if not raw:
-        return ""
+        return "", 0
     first_line = raw.splitlines()[0].strip().lower()
-
-    # 1. Check explicit ISO/language codes inside parentheses first, e.g. "日本語 (JP)", "English (EN)"
-    for m in re.findall(r"[（(]\s*([a-z0-9_-]{2,6})\s*[)）]", first_line):
-        if m in SHORT_ASCII_CODES:
-            return SHORT_ASCII_CODES[m]
-
     cleaned = re.sub(r"[（(].*?[)）]", "", first_line).strip()
+
+    # Reject multi-clause instructional sentences (real language column headers are short labels)
+    if len(cleaned) > 18:
+        return "", 0
+
+    # Reject cells that mention 2+ different languages in prose (e.g. "中文...英文...")
+    mentioned_langs = set()
+    for lg_k, aliases in HEADER_ALIASES.items():
+        for al in aliases:
+            if len(al) >= 2 and al not in SHORT_ASCII_CODES and al in first_line:
+                mentioned_langs.add(lg_k)
+                break
+    if len(mentioned_langs) >= 2:
+        return "", 0
+
+    # 1. Exact cleaned match (highest priority: e.g. "中文（标红关键卖点）" -> cleaned="中文", "EN" -> "en")
     for lang, aliases in HEADER_ALIASES.items():
         if cleaned in aliases or first_line in aliases:
-            return lang
+            return lang, 100
+
+    # 2. Explicit ISO/language codes inside parentheses, e.g. "日本語 (JP)", "English (EN)"
+    for m in re.findall(r"[（(]\s*([a-z0-9_-]{2,6})\s*[)）]", first_line):
+        if m in SHORT_ASCII_CODES:
+            return SHORT_ASCII_CODES[m], 95
+
+    # 3. Prefix / short-label match
+    for lang, aliases in HEADER_ALIASES.items():
         for al in aliases:
             if len(al) >= 2 and (cleaned.startswith(al) or al in cleaned):
-                # Prevent false positive like "content" matching "cn" or "description" matching "de"
                 if al in SHORT_ASCII_CODES:
                     if re.fullmatch(rf"{re.escape(al)}(\b|[^a-z])*", cleaned):
-                        return lang
+                        return lang, 85
                 else:
-                    return lang
-    return ""
+                    return lang, 80 if cleaned.startswith(al) else 65
+    return "", 0
+
+
+def _match_lang_col(cell: str) -> str:
+    return _match_lang_col_scored(cell)[0]
+
+
+def _is_placeholder_cell(val: str) -> bool:
+    s = (val or "").strip()
+    if not s:
+        return True
+    # Pure slash / placeholder cells like "/", "／", "//", "///", "-", "—", "N/A"
+    if re.fullmatch(r"[/／\\\-—–_]+", s):
+        return True
+    return s.lower() in ("n/a", "none", "null")
 
 
 def _read_xlsx_stdlib(path: Path) -> List[List[str]]:
@@ -167,18 +203,23 @@ def parse_subtitle_table(path_str: str) -> Dict[str, Any]:
             elif "产品简介" in c and idx + 1 < len(row):
                 product_summary = row[idx + 1].strip()
 
-    # 2. Locate the header row containing language columns
+    # 2. Locate the header row containing language columns (keep highest-confidence column per language!)
     header_idx = -1
     col_map: Dict[str, int] = {}
     best_hits = 0
+    best_score_sum = 0
     for r_idx, row in enumerate(rows[:30]):
         candidate: Dict[str, int] = {}
+        cand_scores: Dict[str, int] = {}
         for c_idx, cell in enumerate(row):
-            lang = _match_lang_col(cell)
-            if lang and lang not in candidate:
+            lang, sc = _match_lang_col_scored(cell)
+            if lang and sc > cand_scores.get(lang, 0):
                 candidate[lang] = c_idx
-        if len(candidate) > best_hits and len(candidate) >= 3:
+                cand_scores[lang] = sc
+        score_sum = sum(cand_scores.values())
+        if len(candidate) >= 3 and (len(candidate) > best_hits or (len(candidate) == best_hits and score_sum > best_score_sum)):
             best_hits = len(candidate)
+            best_score_sum = score_sum
             header_idx = r_idx
             col_map = candidate
 
@@ -200,12 +241,15 @@ def parse_subtitle_table(path_str: str) -> Dict[str, Any]:
         non_empty_langs = 0
         for lang in TARGET_LANGS:
             c_idx = col_map.get(lang)
-            val = row[c_idx].strip() if (c_idx is not None and c_idx < len(row)) else ""
+            raw_val = row[c_idx].strip() if (c_idx is not None and c_idx < len(row)) else ""
+            val = "" if _is_placeholder_cell(raw_val) else raw_val
             langs_data[lang] = val
             if val:
                 non_empty_langs += 1
 
-        # Skip helper note lines where CN is empty and fewer than 2 target languages exist
+        # Skip pure placeholder rows (e.g. "/") and helper note lines
+        if non_empty_langs == 0:
+            continue
         if not langs_data.get("CN") and non_empty_langs < 2:
             continue
         if non_empty_langs == 1 and ("只翻译" in joined or "备注" in joined or "说明" in joined):
@@ -415,6 +459,10 @@ def align_timeline_and_table(
             "fcp_y": sub["fcp_y"],
             "align": sub["align"],
             "is_custom_pos": sub.get("is_custom_pos", False),
+            "font_family": sub.get("font_family", "Source Han Sans CN"),
+            "font_size": float(sub.get("font_size", 45.0) or 45.0),
+            "font_weight": sub.get("font_weight", "Heavy"),
+            "xml_secondary_style": sub.get("xml_secondary_style"),
             "xml_source_text": xml_cn,
             "similarity": round(similarity, 3),
             "match_warning": match_warning,

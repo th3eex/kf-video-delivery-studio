@@ -1185,6 +1185,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                             "fcp_y": s.get("fcp_y", -430.0),
                             "align": s.get("align", "left"),
                             "is_custom_pos": s.get("is_custom_pos", False),
+                            "font_family": s.get("font_family", "Source Han Sans CN"),
+                            "font_size": s.get("font_size", 45.0),
+                            "font_weight": s.get("font_weight", "Heavy"),
+                            "xml_secondary_style": s.get("xml_secondary_style"),
                             "source_text": s.get("xml_source_text") or (s.get("texts") or {}).get("CN", ""),
                         }
                         for s in proj.get("subtitles", [])
@@ -1369,6 +1373,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                             shot_mode=sh_m,
                             native_vertical=is_native_vert,
                             shot_scale=sh_sc,
+                            xml_font_size=s.get("font_size"),
+                            xml_font_weight=s.get("font_weight"),
+                            xml_secondary_style=s.get("xml_secondary_style"),
                         )
                         cur_coords[s["id"]] = {
                             "nx": max(0.02, min(0.98, float(lay["x"]) / float(cw))),

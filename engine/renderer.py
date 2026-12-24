@@ -287,13 +287,16 @@ def _render_subtitle_pngs(
             shot_mode=sh_mode,
             native_vertical=native_vertical,
             shot_scale=sh_scale,
+            xml_font_size=sub.get("font_size"),
+            xml_font_weight=sub.get("font_weight"),
+            xml_secondary_style=sub.get("xml_secondary_style"),
         )
         if not lay["text"]:
             continue
         png_path = os.path.join(out_dir, f"{sub['id']}_{lang}_{canvas_w}x{canvas_h}.png")
         default_mx = round(canvas_w * (0.06 if ratio != "3:4" else 0.08), 1)
         default_my = round(canvas_h * (0.06 if ratio == "16:9" else 0.07), 1)
-        render_items.append({
+        item_spec = {
             "id": sub["id"],
             "text": lay["text"],
             "output_path": png_path,
@@ -308,7 +311,10 @@ def _render_subtitle_pngs(
             "anchor": lay["anchor"],
             "safe_margin_x": lay.get("safe_margin_x", default_mx),
             "safe_margin_y": lay.get("safe_margin_y", default_my),
-        })
+        }
+        if lay.get("line_styles"):
+            item_spec["line_styles"] = lay["line_styles"]
+        render_items.append(item_spec)
         meta_list.append({
             "id": sub["id"],
             "start": sub["start"],
