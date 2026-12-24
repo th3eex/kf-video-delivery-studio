@@ -31,6 +31,7 @@ const state = {
   lastShotAnchorId: null,
   suppressNextShotClick: false,
   syncLayoutAllLangs: true,
+  syncShotRatios: true,
   verticalWatermark: true,
   verticalEnding: true,
   onlyWarnings: false,
@@ -185,6 +186,7 @@ function persistUiState() {
         reviewShotId: state.reviewShotId,
         previewTs: state.previewTs,
         syncLayoutAllLangs: state.syncLayoutAllLangs,
+        syncShotRatios: state.syncShotRatios,
         verticalWatermark: state.verticalWatermark,
         verticalEnding: state.verticalEnding,
         selectedPresetIds: Array.from(state.selectedPresetIds),
@@ -1155,6 +1157,32 @@ function getSelectedShotIds() {
   return shots[0] ? [shots[0].id] : [];
 }
 
+function getShotCfgForRatio(sh, ratio = state.reviewRatio) {
+  const rk = ratio === "9:16" ? "9:16" : "3:4";
+  const rmap = sh?.ratios;
+  if (rmap && typeof rmap === "object" && rmap[rk] && typeof rmap[rk] === "object") {
+    const c = rmap[rk];
+    return {
+      mode: c.mode || sh.mode || "crop",
+      offset_x: Number(c.offset_x ?? sh.offset_x ?? 0),
+      scale: Number(c.scale ?? sh.scale ?? 1),
+    };
+  }
+  return {
+    mode: sh?.mode || "crop",
+    offset_x: Number(sh?.offset_x ?? 0),
+    scale: Number(sh?.scale ?? 1),
+  };
+}
+
+function isShotIndependent(sh) {
+  const a = getShotCfgForRatio(sh, "3:4");
+  const b = getShotCfgForRatio(sh, "9:16");
+  return a.mode !== b.mode
+    || Math.abs(a.offset_x - b.offset_x) > 0.005
+    || Math.abs(a.scale - b.scale) > 0.005;
+}
+
 function renderShotPanel() {
   const panel = $("#shot-reframe-panel");
   const isNativeVert = isNativeVerticalProject();
@@ -1192,20 +1220,31 @@ function renderShotPanel() {
   const selCount = state.selectedShotIds.size;
   const isMulti = selCount > 1;
 
+  const curRatio = state.reviewRatio === "9:16" ? "9:16" : "3:4";
+  const syncChk = $("#chk-sync-shot-ratios");
+  if (syncChk) {
+    syncChk.checked = state.syncShotRatios;
+    const chip = syncChk.closest(".sync-shot-chip");
+    if (chip) chip.classList.toggle("unlinked", !state.syncShotRatios);
+  }
+
   const titleEl = $(".shot-panel-title");
   if (titleEl) {
     const selHtml = isMulti ? `<span class="shot-sel-pill">已选 ${selCount} 个 · 批量操作</span>` : "";
-    titleEl.innerHTML = `按 FCPXML 镜头分段构图（共 ${shots.length} 个镜头 · 3:4 与 9:16 同步）${selHtml}`;
+    const linkDesc = state.syncShotRatios ? "3:4 与 9:16 联动" : `仅修改 ${curRatio} 独立构图`;
+    titleEl.innerHTML = `按 FCPXML 镜头分段构图（共 ${shots.length} 个镜头 · ${linkDesc}）${selHtml}`;
   }
   const allBtn = $("#btn-select-all-shots");
   if (allBtn) {
     allBtn.textContent = selCount >= shots.length && shots.length > 1 ? "取消全选" : "全选镜头";
   }
 
-  // Update mode buttons (highlight when all selected shots share the same mode)
+  // Update mode buttons (highlight when all selected shots share the same mode in current ratio)
+  const activeCfg = getShotCfgForRatio(activeShot, curRatio);
   const selectedShots = shots.filter((s) => state.selectedShotIds.has(s.id));
-  const allSameMode = selectedShots.length > 0 && selectedShots.every((s) => s.mode === selectedShots[0].mode);
-  const displayMode = allSameMode ? selectedShots[0].mode : (isMulti ? "" : activeShot.mode);
+  const selectedCfgs = selectedShots.map((s) => getShotCfgForRatio(s, curRatio));
+  const allSameMode = selectedCfgs.length > 0 && selectedCfgs.every((c) => c.mode === selectedCfgs[0].mode);
+  const displayMode = allSameMode ? selectedCfgs[0].mode : (isMulti ? "" : activeCfg.mode);
   $$("#active-shot-controls .mode-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.mode === displayMode);
   });
@@ -1214,20 +1253,20 @@ function renderShotPanel() {
   const sliderRow = $("#shot-slider-row");
   const slider = $("#rng-shot-val");
   const targetPrefix = isMulti ? `已选 ${selCount} 个镜头 ` : `镜头 #${activeShot.index} `;
-  if (activeShot.mode === "crop") {
+  if (activeCfg.mode === "crop") {
     sliderRow.classList.remove("hidden");
     slider.min = "-1";
     slider.max = "1";
     slider.step = "0.05";
-    slider.value = activeShot.offset_x;
-    $("#shot-slider-label").innerHTML = `${targetPrefix}水平焦点偏移（左←中→右）：<span id="lbl-shot-val" class="resettable-val" title="双击归零 (0%)">${Math.round(activeShot.offset_x * 100)}%</span>`;
-  } else if (activeShot.mode === "custom_scale") {
+    slider.value = activeCfg.offset_x;
+    $("#shot-slider-label").innerHTML = `${targetPrefix}水平焦点偏移（左←中→右）：<span id="lbl-shot-val" class="resettable-val" title="双击归零 (0%)">${Math.round(activeCfg.offset_x * 100)}%</span>`;
+  } else if (activeCfg.mode === "custom_scale") {
     sliderRow.classList.remove("hidden");
     slider.min = "0.55";
     slider.max = "1.0";
     slider.step = "0.03";
-    slider.value = activeShot.scale;
-    $("#shot-slider-label").innerHTML = `${targetPrefix}画面缩放比例：<span id="lbl-shot-val" class="resettable-val" title="双击恢复默认 (100%)">${Math.round(activeShot.scale * 100)}%</span>`;
+    slider.value = activeCfg.scale;
+    $("#shot-slider-label").innerHTML = `${targetPrefix}画面缩放比例：<span id="lbl-shot-val" class="resettable-val" title="双击恢复默认 (100%)">${Math.round(activeCfg.scale * 100)}%</span>`;
   } else {
     sliderRow.classList.add("hidden");
   }
@@ -1238,6 +1277,10 @@ function renderShotPanel() {
   for (const sh of shots) {
     const isSel = state.selectedShotIds.has(sh.id);
     const isAct = sh.id === activeShot.id;
+    const scfg = getShotCfgForRatio(sh, curRatio);
+    const indepHtml = isShotIndependent(sh)
+      ? `<span class="shot-indep-tag" title="该镜头在 3:4 与 9:16 中使用了独立构图">独立</span>`
+      : "";
     const card = document.createElement("div");
     card.className = `shot-card${isSel ? " selected" : ""}${isAct ? " active" : ""}`;
     card.dataset.shotId = sh.id;
@@ -1246,7 +1289,7 @@ function renderShotPanel() {
       <img class="shot-thumb" draggable="false" src="${sh.thumb_url}" alt="${escapeHtml(sh.name)}" />
       <div class="shot-card-meta">
         <div class="shot-card-time">#${sh.index} · ${sh.start.toFixed(1)}-${sh.end.toFixed(1)}s</div>
-        <div class="shot-card-mode">${MODE_LABELS[sh.mode] || sh.mode}</div>
+        <div class="shot-card-mode"><span>${MODE_LABELS[scfg.mode] || scfg.mode}</span>${indepHtml}</div>
       </div>
     `;
     card.onclick = (ev) => {
@@ -2500,7 +2543,20 @@ function bindEvents() {
   $("#btn-prev-sub").onclick = () => stepSubtitle(-1);
   $("#btn-next-sub").onclick = () => stepSubtitle(1);
 
-  // Per-shot mode buttons (supports batch applying to all selected shots!)
+  // 3:4 & 9:16 shot framing link toggle (default ON; uncheck to customize current ratio independently)
+  $("#chk-sync-shot-ratios").onchange = (ev) => {
+    state.syncShotRatios = ev.target.checked;
+    renderShotPanel();
+    persistUiState();
+    showToast(
+      state.syncShotRatios
+        ? "已开启 3:4 与 9:16 镜头构图联动（修改任一画幅将自动同步另一画幅）"
+        : `已取消联动：后续镜头构图仅修改当前 ${state.reviewRatio} 画幅，互不干扰`,
+      2600,
+    );
+  };
+
+  // Per-shot mode buttons (supports batch applying to all selected shots + linked/independent ratios!)
   $$("#active-shot-controls .mode-btn").forEach((b) => {
     b.onclick = async () => {
       if (!state.project) return;
@@ -2509,14 +2565,19 @@ function bindEvents() {
       const { shots, saved_at, undo } = await api("/api/project/update-shot", {
         shot_ids: targetIds,
         mode: b.dataset.mode,
+        ratio: state.reviewRatio,
+        sync_ratios: state.syncShotRatios,
       });
       state.project.shots = shots;
       if (saved_at) markAutoSaved(saved_at);
       updateUndoButtons(undo);
       renderShotPanel();
       requestPreview(true);
+      const scopeTag = state.syncShotRatios ? "3:4 & 9:16" : `仅 ${state.reviewRatio}`;
       if (targetIds.length > 1) {
-        showToast(`已将 ${targetIds.length} 个镜头批量设为「${MODE_LABELS[b.dataset.mode] || b.dataset.mode}」`, 2200);
+        showToast(`已将 ${targetIds.length} 个镜头批量设为「${MODE_LABELS[b.dataset.mode] || b.dataset.mode}」（${scopeTag}）`, 2200);
+      } else if (!state.syncShotRatios) {
+        showToast(`已单独修改 ${state.reviewRatio} 构图为「${MODE_LABELS[b.dataset.mode] || b.dataset.mode}」`, 1800);
       }
     };
   });
@@ -2635,13 +2696,15 @@ function bindEvents() {
     if (lbl) lbl.textContent = `${Math.round(v * 100)}%`;
     clearTimeout(shotDebounce);
     shotDebounce = setTimeout(async () => {
-      const body = sh.mode === "custom_scale"
-        ? { shot_ids: targetIds, scale: v }
-        : { shot_ids: targetIds, offset_x: v };
+      const scfg = getShotCfgForRatio(sh, state.reviewRatio);
+      const body = scfg.mode === "custom_scale"
+        ? { shot_ids: targetIds, scale: v, ratio: state.reviewRatio, sync_ratios: state.syncShotRatios }
+        : { shot_ids: targetIds, offset_x: v, ratio: state.reviewRatio, sync_ratios: state.syncShotRatios };
       const { shots, saved_at, undo } = await api("/api/project/update-shot", body);
       state.project.shots = shots;
       if (saved_at) markAutoSaved(saved_at);
       updateUndoButtons(undo);
+      renderShotPanel();
       requestPreview(true);
     }, 180);
   });
@@ -2651,16 +2714,20 @@ function bindEvents() {
     if (!sh) return;
     const targetIds = getSelectedShotIds();
     clearTimeout(shotDebounce);
-    const isScale = sh.mode === "custom_scale";
+    const scfg = getShotCfgForRatio(sh, state.reviewRatio);
+    const isScale = scfg.mode === "custom_scale";
     const defVal = isScale ? 1.0 : 0.0;
     $("#rng-shot-val").value = String(defVal);
     const lbl = $("#lbl-shot-val");
     if (lbl) lbl.textContent = `${Math.round(defVal * 100)}%`;
-    const body = isScale ? { shot_ids: targetIds, scale: defVal } : { shot_ids: targetIds, offset_x: defVal };
+    const body = isScale
+      ? { shot_ids: targetIds, scale: defVal, ratio: state.reviewRatio, sync_ratios: state.syncShotRatios }
+      : { shot_ids: targetIds, offset_x: defVal, ratio: state.reviewRatio, sync_ratios: state.syncShotRatios };
     const { shots, saved_at, undo } = await api("/api/project/update-shot", body);
     state.project.shots = shots;
     if (saved_at) markAutoSaved(saved_at);
     updateUndoButtons(undo);
+    renderShotPanel();
     requestPreview(true);
     const prefix = targetIds.length > 1 ? `已将 ${targetIds.length} 个镜头的` : "";
     showToast(isScale ? `${prefix}自由缩放恢复默认 (100%)` : `${prefix}水平焦点偏移归零 (0%)`, 1800);
@@ -2886,6 +2953,11 @@ async function bootstrap() {
     if (typeof ui.syncLayoutAllLangs === "boolean") {
       state.syncLayoutAllLangs = ui.syncLayoutAllLangs;
       $("#chk-sync-all-langs").checked = state.syncLayoutAllLangs;
+    }
+    if (typeof ui.syncShotRatios === "boolean") {
+      state.syncShotRatios = ui.syncShotRatios;
+      const syncShotEl = $("#chk-sync-shot-ratios");
+      if (syncShotEl) syncShotEl.checked = state.syncShotRatios;
     }
     if (typeof ui.verticalWatermark === "boolean") {
       state.verticalWatermark = ui.verticalWatermark;

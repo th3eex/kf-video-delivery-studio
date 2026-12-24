@@ -163,6 +163,10 @@ def detect_scene_shots(
             "mode": "crop",
             "offset_x": 0.0,
             "scale": 1.0,
+            "ratios": {
+                "3:4": {"mode": "crop", "offset_x": 0.0, "scale": 1.0},
+                "9:16": {"mode": "crop", "offset_x": 0.0, "scale": 1.0},
+            },
         })
     return shots
 
@@ -236,10 +240,28 @@ def _shot_mode_at(shots: List[Dict[str, Any]], ts: float) -> str:
     return "crop"
 
 
-def _shot_params_at(shots: List[Dict[str, Any]], ts: float) -> Tuple[str, float]:
+def resolve_shot_for_ratio(sh: Dict[str, Any], ratio: str) -> Tuple[str, float, float]:
+    """Resolve (mode, offset_x, scale) for a specific vertical ratio ('3:4' or '9:16'), backward-compatible with flat shots."""
+    ratios = sh.get("ratios")
+    if isinstance(ratios, dict) and isinstance(ratios.get(ratio), dict):
+        r = ratios[ratio]
+        return (
+            str(r.get("mode", sh.get("mode", "crop"))),
+            float(r.get("offset_x", sh.get("offset_x", 0.0)) or 0.0),
+            float(r.get("scale", sh.get("scale", 1.0)) or 1.0),
+        )
+    return (
+        str(sh.get("mode", "crop")),
+        float(sh.get("offset_x", 0.0) or 0.0),
+        float(sh.get("scale", 1.0) or 1.0),
+    )
+
+
+def _shot_params_at(shots: List[Dict[str, Any]], ts: float, ratio: str = "3:4") -> Tuple[str, float]:
     for sh in shots:
         if sh["start"] <= ts <= sh["end"]:
-            return sh.get("mode", "crop"), float(sh.get("scale", 1.0) or 1.0)
+            m, _, sc = resolve_shot_for_ratio(sh, ratio)
+            return m, sc
     return "crop", 1.0
 
 
@@ -268,7 +290,7 @@ def _render_subtitle_pngs(
             continue
         ov = sub.get("overrides", {}).get(lang, {})
         mid_ts = (float(sub["start"]) + float(sub["end"])) / 2.0
-        sh_mode, sh_scale = ("crop", 1.0) if native_vertical else _shot_params_at(shots, mid_ts)
+        sh_mode, sh_scale = ("crop", 1.0) if native_vertical else _shot_params_at(shots, mid_ts, ratio)
         lay = compute_subtitle_layout(
             text=sub["texts"].get(lang, ""),
             lang=lang,
@@ -385,13 +407,11 @@ def render_preview_frame(
                 ai_path = brand_assets.get("ai_badges", {}).get(ratio, "")
                 break
 
-    # Determine active shot mode
+    # Determine active shot mode strictly for this output ratio (3:4 vs 9:16)
     shot_mode, offset_x, custom_scale = "crop", 0.0, 1.0
     for sh in shots:
         if sh["start"] <= timestamp <= sh["end"]:
-            shot_mode = sh.get("mode", "crop")
-            offset_x = float(sh.get("offset_x", 0.0))
-            custom_scale = float(sh.get("scale", 1.0))
+            shot_mode, offset_x, custom_scale = resolve_shot_for_ratio(sh, ratio)
             break
 
     # Find ALL active subtitles at timestamp (supports simultaneous split-screen titles!)
@@ -704,15 +724,14 @@ def render_preset_video(
         elif ratio == "16:9":
             fparts.append(f"[0:v]fps={fps},scale={w}:{h}:flags=lanczos,setsar=1,format=yuv420p[v_base]")
         else:
-            # Build clean continuous shot segments covering [0, src_dur]
+            # Build clean continuous shot segments covering [0, src_dur] strictly for this ratio ('3:4' or '9:16')
             valid_shots = [s for s in shots if s["start"] < src_dur and s["end"] > 0]
-            # Check if all shots share identical default crop parameters (fast path without split/concat)
+            resolved_tuples = [resolve_shot_for_ratio(s, ratio) for s in valid_shots]
+            # Check if all shots share identical crop parameters (fast path without split/concat)
             if not valid_shots or (
-                len(set((s.get("mode", "crop"), round(float(s.get("offset_x", 0.0)), 3), round(float(s.get("scale", 1.0)), 3)) for s in valid_shots)) == 1
+                len(set((m, round(ox, 3), round(sc, 3)) for m, ox, sc in resolved_tuples)) == 1
             ):
-                m = valid_shots[0].get("mode", "crop") if valid_shots else "crop"
-                ox = float(valid_shots[0].get("offset_x", 0.0)) if valid_shots else 0.0
-                sc = float(valid_shots[0].get("scale", 1.0)) if valid_shots else 1.0
+                m, ox, sc = resolved_tuples[0] if resolved_tuples else ("crop", 0.0, 1.0)
                 fparts.append(f"[0:v]fps={fps}[v_fps]")
                 fparts.append(_build_shot_reframe_filter("v_fps", "v_ref", w, h, m, ox, sc))
                 fparts.append("[v_ref]format=yuv420p[v_base]")
@@ -723,15 +742,16 @@ def render_preset_video(
                 for s in sorted(valid_shots, key=lambda x: x["start"]):
                     st = max(cursor, float(s["start"]))
                     ed = min(src_dur, float(s["end"]))
+                    sm, sox, ssc = resolve_shot_for_ratio(s, ratio)
                     if st > cursor + 0.02:
                         segs.append({"start": cursor, "end": st, "mode": "crop", "offset_x": 0.0, "scale": 1.0})
                     if ed > st + 0.02:
                         segs.append({
                             "start": st,
                             "end": ed,
-                            "mode": s.get("mode", "crop"),
-                            "offset_x": float(s.get("offset_x", 0.0)),
-                            "scale": float(s.get("scale", 1.0)),
+                            "mode": sm,
+                            "offset_x": sox,
+                            "scale": ssc,
                         })
                         cursor = ed
                 if cursor < src_dur - 0.02:

@@ -151,9 +151,93 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
             if msp is not None:
                 media_spines[mid] = msp
 
-    # 1. Extract primary storyline shots (for per-shot vertical reframing), expanding Compound Clips (<ref-clip>)
+    # 1. Extract primary storyline shots (for per-shot vertical reframing), expanding Compound Clips (<ref-clip>),
+    #    every <gap> container's upper-lane video shots, AND upper-lane B-roll cutaways inside main clips!
     shot_idx = 0
     raw_shot_spans: List[Tuple[float, float, str]] = []
+
+    skip_upper_kw = (
+        "片尾", "角标", "ai标识", "ai-标识", "调整片段", "adjustment", "自定",
+        "watermark", "ending", "outro", "bgm", "music", "audio", "sfx",
+        "无字幕", "解说视频",
+    )
+    upper_video_tags = ("asset-clip", "clip", "video", "ref-clip", "mc-clip", "sync-clip")
+
+    def _collect_upper_video_in(
+        parent_el: ET.Element,
+        parent_tl: Fraction,
+        parent_st: Fraction,
+        win_start: Fraction,
+        win_end: Fraction,
+        inherited_lane: int = 0,
+    ) -> List[Tuple[float, float, str, int]]:
+        found: List[Tuple[float, float, str, int]] = []
+        for sub_el in parent_el:
+            if sub_el.attrib.get("enabled", "1") == "0":
+                continue
+            lane = int(sub_el.attrib.get("lane", str(inherited_lane)) or str(inherited_lane))
+            if sub_el.tag == "spine" and lane > 0:
+                sp_off = parse_fcpxml_time(sub_el.attrib.get("offset"))
+                sp_tl = parent_tl + (sp_off - parent_st)
+                found.extend(_collect_upper_video_in(sub_el, sp_tl, Fraction(0), win_start, win_end, inherited_lane=lane))
+                continue
+            if sub_el.tag not in upper_video_tags or lane <= 0:
+                continue
+            role = (sub_el.attrib.get("role") or "").lower()
+            if "adjustment" in role or "audio" in role or "dialogue" in role or "music" in role or "effects" in role:
+                continue
+            sname = sub_el.attrib.get("name", "")
+            low_n = sname.lower()
+            if any(k in low_n for k in skip_upper_kw):
+                continue
+            s_off = parse_fcpxml_time(sub_el.attrib.get("offset"))
+            s_dur = parse_fcpxml_time(sub_el.attrib.get("duration"))
+            if s_dur < Fraction(1, 3):
+                continue
+            tl_s = max(win_start, parent_tl + (s_off - parent_st))
+            tl_e = min(win_end, parent_tl + (s_off - parent_st) + s_dur)
+            if tl_e - tl_s >= Fraction(1, 4):
+                found.append((round(float(tl_s), 3), round(float(tl_e), 3), sname, lane))
+        return found
+
+    def _expand_span_with_upper(
+        elem: ET.Element,
+        tl_s: Fraction,
+        clip_st: Fraction,
+        clamped_s: Fraction,
+        clamped_e: Fraction,
+        fallback_name: str,
+        is_gap: bool,
+    ) -> List[Tuple[float, float, str]]:
+        upper = _collect_upper_video_in(elem, tl_s, clip_st, clamped_s, clamped_e, inherited_lane=0)
+        cs = round(float(clamped_s), 3)
+        ce = round(float(clamped_e), 3)
+        if not upper:
+            return [(cs, ce, fallback_name)]
+        # For a <gap>, always adopt its upper-lane video cuts; for a normal clip, split if upper B-roll creates internal cuts
+        pts = sorted({cs, ce, *[s for s, _, _, _ in upper], *[e for _, e, _, _ in upper]})
+        merged = [pts[0]]
+        for p in pts[1:]:
+            if p - merged[-1] >= 0.30:
+                merged.append(p)
+            else:
+                merged[-1] = p
+        if merged[0] > cs:
+            merged[0] = cs
+        if merged[-1] < ce:
+            merged[-1] = ce
+        if len(merged) <= 2 and not is_gap:
+            return [(cs, ce, fallback_name)]
+        # Prefer lowest real video lane (lane=1 camera cut) for naming
+        upper.sort(key=lambda x: (x[3], x[0]))
+        out: List[Tuple[float, float, str]] = []
+        for a, b in zip(merged[:-1], merged[1:]):
+            if b - a < 0.08:
+                continue
+            mid = (a + b) / 2.0
+            lbl = next((n for s, e, n, _ in upper if s <= mid <= e), fallback_name)
+            out.append((round(a, 3), round(b, 3), lbl))
+        return out or [(cs, ce, fallback_name)]
 
     def _collect_spine_spans(
         spine_el: ET.Element,
@@ -193,70 +277,15 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
                     if len(raw_shot_spans) > before_cnt:
                         continue
 
-            raw_shot_spans.append((round(float(clamped_s), 3), round(float(clamped_e), 3), cname))
+            c_st = parse_fcpxml_time(child.attrib.get("start"))
+            expanded = _expand_span_with_upper(
+                child, tl_s, c_st, clamped_s, clamped_e, cname, is_gap=(child.tag == "gap")
+            )
+            raw_shot_spans.extend(expanded)
 
     seq_dur = parse_fcpxml_time(sequence.attrib.get("duration"))
     max_win = seq_dur if seq_dur > 0 else Fraction(36000)
     _collect_spine_spans(main_spine, Fraction(0), Fraction(0), Fraction(0), max_win, depth=0)
-
-    # Fallback: if main_spine only had 1 clip/gap (e.g. editors who stack video shots on lane="1" or inside
-    # a secondary storyline <spine lane="1"> above a <gap>), derive exact shot cut boundaries while ignoring
-    # adjustment layers, overlays, watermarks, endings, and audio-only tracks.
-    if len(raw_shot_spans) <= 1:
-        upper_cuts: List[Tuple[float, float, str, int]] = []
-        skip_kw = (
-            "片尾", "角标", "ai标识", "ai-标识", "调整片段", "adjustment", "自定",
-            "watermark", "ending", "outro", "bgm", "music", "audio", "sfx",
-        )
-        video_tags = ("asset-clip", "clip", "video", "ref-clip", "mc-clip", "sync-clip")
-
-        def _collect_upper_video(parent_el: ET.Element, parent_tl: Fraction, parent_st: Fraction, inherited_lane: int = 0) -> None:
-            for sub_el in parent_el:
-                if sub_el.attrib.get("enabled", "1") == "0":
-                    continue
-                lane = int(sub_el.attrib.get("lane", str(inherited_lane)) or str(inherited_lane))
-                if sub_el.tag == "spine" and lane > 0:
-                    sp_off = parse_fcpxml_time(sub_el.attrib.get("offset"))
-                    sp_tl = parent_tl + (sp_off - parent_st)
-                    _collect_upper_video(sub_el, sp_tl, Fraction(0), inherited_lane=lane)
-                    continue
-                if sub_el.tag not in video_tags or lane <= 0:
-                    continue
-                role = (sub_el.attrib.get("role") or "").lower()
-                if "adjustment" in role:
-                    continue
-                sname = sub_el.attrib.get("name", "")
-                low_n = sname.lower()
-                if any(k in low_n for k in skip_kw):
-                    continue
-                s_off = parse_fcpxml_time(sub_el.attrib.get("offset"))
-                s_dur = parse_fcpxml_time(sub_el.attrib.get("duration"))
-                if s_dur < Fraction(1, 3):
-                    continue
-                tl_s = round(float(parent_tl + (s_off - parent_st)), 3)
-                tl_e = round(tl_s + float(s_dur), 3)
-                if tl_e > tl_s + 0.25:
-                    upper_cuts.append((max(0.0, tl_s), tl_e, sname, lane))
-
-        for child in main_spine:
-            c_off = parse_fcpxml_time(child.attrib.get("offset"))
-            c_st = parse_fcpxml_time(child.attrib.get("start"))
-            _collect_upper_video(child, c_off, c_st, inherited_lane=0)
-
-        if len(upper_cuts) >= 2:
-            # Prefer real base-layer camera cuts (lowest lane first) for clean naming
-            upper_cuts.sort(key=lambda x: (x[3], x[0]))
-            pts = sorted({0.0, *[s for s, _, _, _ in upper_cuts], *[e for _, e, _, _ in upper_cuts]})
-            merged_pts = [pts[0]]
-            for p in pts[1:]:
-                if p - merged_pts[-1] >= 0.35:
-                    merged_pts.append(p)
-            if len(merged_pts) >= 3:
-                raw_shot_spans = []
-                for a, b in zip(merged_pts[:-1], merged_pts[1:]):
-                    mid = (a + b) / 2.0
-                    lbl = next((n for s, e, n, _ in upper_cuts if s <= mid <= e), "")
-                    raw_shot_spans.append((round(a, 3), round(b, 3), lbl))
 
     for st_s, ed_s, sname in raw_shot_spans:
         if ed_s - st_s < 0.08:
@@ -272,6 +301,10 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
             "mode": "crop",        # "crop" | "fit_blur" | "lr_to_tb" | "custom_scale"
             "offset_x": 0.0,       # -1.0 (far left) .. 0.0 (center) .. +1.0 (far right)
             "scale": 1.0,
+            "ratios": {
+                "3:4":  {"mode": "crop", "offset_x": 0.0, "scale": 1.0},
+                "9:16": {"mode": "crop", "offset_x": 0.0, "scale": 1.0},
+            },
         })
 
     # Helper: extract FCPXML <timeMap> retiming (speed factor, source_start, reverse) on a clip

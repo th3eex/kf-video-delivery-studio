@@ -362,10 +362,7 @@ def load_project_bundle(video_path: str, timeline_path: str, table_path: str, fo
                     sub["fade_out"] = sv["fade_out"]
                 sub["overrides"] = sv.get("overrides", {})
         saved_shot_list = existing_draft.get("shots", [])
-        if len(saved_shot_list) > 1 and len(saved_shot_list) != len(shots):
-            # Preserve user's custom manually-split or previously detected shots
-            shots = [dict(sh) for sh in saved_shot_list]
-        else:
+        if len(saved_shot_list) > 1 and len(saved_shot_list) == len(shots):
             saved_shots = {sh["id"]: sh for sh in saved_shot_list}
             for sh in shots:
                 sv = saved_shots.get(sh["id"])
@@ -373,6 +370,14 @@ def load_project_bundle(video_path: str, timeline_path: str, table_path: str, fo
                     sh["mode"] = sv.get("mode", sh["mode"])
                     sh["offset_x"] = sv.get("offset_x", sh["offset_x"])
                     sh["scale"] = sv.get("scale", sh["scale"])
+                    if isinstance(sv.get("ratios"), dict):
+                        sh["ratios"] = json.loads(json.dumps(sv["ratios"]))
+                    else:
+                        base_r = {"mode": sh["mode"], "offset_x": sh["offset_x"], "scale": sh["scale"]}
+                        sh["ratios"] = {"3:4": dict(base_r), "9:16": dict(base_r)}
+        elif len(saved_shot_list) > 1 and len(shots) <= 1:
+            # Preserve user's custom manually-split or previously detected shots when XML had only 1 clip
+            shots = [dict(sh) for sh in saved_shot_list]
         if existing_draft.get("ending_start") is not None:
             tl_info["ending_start"] = existing_draft["ending_start"]
         _mark_concurrent_groups(aligned_subs)
@@ -979,29 +984,58 @@ class StudioHandler(BaseHTTPRequestHandler):
                         target_ids = set()
                     if not target_ids:
                         raise ValueError("未指定目标镜头")
+                    ratio = str(body.get("ratio") or "3:4")
+                    if ratio not in ("3:4", "9:16"):
+                        ratio = "3:4"
+                    sync_ratios = bool(body.get("sync_ratios", True))
+                    target_ratios = ["3:4", "9:16"] if sync_ratios else [ratio]
+
                     mode_lbl_map = {
                         "crop": "满屏裁切",
                         "fit_blur": "完整+模糊底",
                         "lr_to_tb": "左右→上下分屏",
                         "custom_scale": "自由缩放",
                     }
+                    scope_tag = "3:4 & 9:16" if sync_ratios else f"仅 {ratio}"
                     if len(target_ids) > 1:
                         if "mode" in body:
                             ml = mode_lbl_map.get(body["mode"], body["mode"])
-                            undo_lbl = f"批量设置 {len(target_ids)} 个镜头为「{ml}」"
+                            undo_lbl = f"批量设置 {len(target_ids)} 个镜头为「{ml}」({scope_tag})"
                         else:
-                            undo_lbl = f"批量微调 {len(target_ids)} 个镜头构图"
+                            undo_lbl = f"批量微调 {len(target_ids)} 个镜头构图 ({scope_tag})"
                     else:
-                        undo_lbl = "调整竖屏镜头构图"
+                        undo_lbl = f"调整竖屏镜头构图 ({scope_tag})"
                     STATE.push_undo(undo_lbl)
                     for sh in proj["shots"]:
                         if sh["id"] in target_ids:
-                            if "mode" in body:
-                                sh["mode"] = body["mode"]
-                            if "offset_x" in body:
-                                sh["offset_x"] = max(-1.0, min(1.0, float(body["offset_x"])))
-                            if "scale" in body:
-                                sh["scale"] = max(0.55, min(1.0, float(body["scale"])))
+                            # Ensure independent per-ratio buckets exist before writing
+                            if not isinstance(sh.get("ratios"), dict):
+                                base_cfg = {
+                                    "mode": sh.get("mode", "crop"),
+                                    "offset_x": float(sh.get("offset_x", 0.0) or 0.0),
+                                    "scale": float(sh.get("scale", 1.0) or 1.0),
+                                }
+                                sh["ratios"] = {"3:4": dict(base_cfg), "9:16": dict(base_cfg)}
+                            for rk in ("3:4", "9:16"):
+                                if not isinstance(sh["ratios"].get(rk), dict):
+                                    sh["ratios"][rk] = {
+                                        "mode": sh.get("mode", "crop"),
+                                        "offset_x": float(sh.get("offset_x", 0.0) or 0.0),
+                                        "scale": float(sh.get("scale", 1.0) or 1.0),
+                                    }
+                            for rk in target_ratios:
+                                rcfg = sh["ratios"][rk]
+                                if "mode" in body:
+                                    rcfg["mode"] = body["mode"]
+                                if "offset_x" in body:
+                                    rcfg["offset_x"] = max(-1.0, min(1.0, float(body["offset_x"])))
+                                if "scale" in body:
+                                    rcfg["scale"] = max(0.55, min(1.0, float(body["scale"])))
+                            # Keep legacy flat fields in sync when linked or editing 3:4
+                            if sync_ratios or ratio == "3:4":
+                                sh["mode"] = sh["ratios"]["3:4"]["mode"]
+                                sh["offset_x"] = sh["ratios"]["3:4"]["offset_x"]
+                                sh["scale"] = sh["ratios"]["3:4"]["scale"]
                     saved_at = STATE.persist_session()
                     self._send_json({"shots": proj["shots"], "saved_at": saved_at, "undo": STATE.undo_meta()})
                 return
@@ -1014,12 +1048,40 @@ class StudioHandler(BaseHTTPRequestHandler):
                     vpath = proj["video"]["path"]
                     vdur = float(proj["video"]["duration"])
                     end_st = proj.get("timeline", {}).get("ending_start")
+                    tl_path = proj.get("timeline", {}).get("path", "")
+                    cur_shots = list(proj.get("shots") or [])
                     dkey = proj.get("draft_key") or "default"
-                threshold = float(body.get("threshold", 0.28))
-                detected = detect_scene_shots(vpath, vdur, max_end=end_st, threshold=threshold)
-                if len(detected) < 2:
-                    # Try slightly more sensitive threshold once
-                    detected = detect_scene_shots(vpath, vdur, max_end=end_st, threshold=0.20)
+
+                detected: List[Dict[str, Any]] = []
+                # Prefer exact FCPXML shot expansion first when the timeline yields finer cuts (e.g. expanded <gap>/B-roll)
+                if tl_path and os.path.exists(tl_path):
+                    try:
+                        tl_fresh = parse_timeline_file(tl_path)
+                        xml_shots = tl_fresh.get("shots") or []
+                        has_gap = any("空隙" in str(s.get("name", "")) for s in cur_shots)
+                        if len(xml_shots) > len(cur_shots) or (has_gap and len(xml_shots) >= 2):
+                            for ns in xml_shots:
+                                mid = (float(ns["start"]) + float(ns["end"])) / 2.0
+                                match_old = next((os_ for os_ in cur_shots if os_["start"] <= mid <= os_["end"]), None)
+                                if match_old:
+                                    ns["mode"] = match_old.get("mode", "crop")
+                                    ns["offset_x"] = float(match_old.get("offset_x", 0.0) or 0.0)
+                                    ns["scale"] = float(match_old.get("scale", 1.0) or 1.0)
+                                    if isinstance(match_old.get("ratios"), dict):
+                                        ns["ratios"] = json.loads(json.dumps(match_old["ratios"]))
+                                    else:
+                                        cfg = {"mode": ns["mode"], "offset_x": ns["offset_x"], "scale": ns["scale"]}
+                                        ns["ratios"] = {"3:4": dict(cfg), "9:16": dict(cfg)}
+                            detected = xml_shots
+                    except Exception:
+                        pass
+
+                if not detected:
+                    threshold = float(body.get("threshold", 0.28))
+                    detected = detect_scene_shots(vpath, vdur, max_end=end_st, threshold=threshold)
+                    if len(detected) < 2:
+                        # Try slightly more sensitive threshold once
+                        detected = detect_scene_shots(vpath, vdur, max_end=end_st, threshold=0.20)
                 if len(detected) < 2:
                     raise ValueError("未检测到明显的画面转场切点（可用「✂ 拆分镜头」在任意时间点手动拆分）")
                 thumb_dir = str(THUMBS_DIR / dkey)
@@ -1049,8 +1111,12 @@ class StudioHandler(BaseHTTPRequestHandler):
                         raise ValueError("请先拖动预览进度条到某个镜头中间位置（距首尾至少 0.25 秒）再拆分")
                     STATE.push_undo(f"在 {ts:.1f}s 拆分镜头")
                     orig = shots_cur[target_idx]
-                    left_sh = dict(orig, end=ts, duration=round(ts - orig["start"], 3))
-                    right_sh = dict(orig, start=ts, duration=round(orig["end"] - ts, 3))
+                    left_sh = json.loads(json.dumps(orig))
+                    left_sh["end"] = ts
+                    left_sh["duration"] = round(ts - orig["start"], 3)
+                    right_sh = json.loads(json.dumps(orig))
+                    right_sh["start"] = ts
+                    right_sh["duration"] = round(orig["end"] - ts, 3)
                     new_shots = shots_cur[:target_idx] + [left_sh, right_sh] + shots_cur[target_idx + 1:]
                     for idx, sh in enumerate(new_shots, 1):
                         sh["id"] = f"shot_{idx:02d}"
@@ -1347,6 +1413,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                     def _shot_at(ts: float) -> Tuple[str, float]:
                         for sh in shots:
                             if sh["start"] <= ts <= sh["end"]:
+                                rmap = sh.get("ratios")
+                                if isinstance(rmap, dict) and isinstance(rmap.get(ratio), dict):
+                                    rc = rmap[ratio]
+                                    return str(rc.get("mode", sh.get("mode", "crop"))), float(rc.get("scale", sh.get("scale", 1.0)) or 1.0)
                                 return sh.get("mode", "crop"), float(sh.get("scale", 1.0) or 1.0)
                         return "crop", 1.0
 
