@@ -533,6 +533,7 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
                                     "font_weight": last_wt,
                                     "size_ratio": round(max(0.55, min(1.3, last_sz / max(10.0, font_size))), 4),
                                     "tail_line_count": tail_cnt,
+                                    "primary_line_count": max(1, len(styled_lines) - tail_cnt),
                                 }
                 elif style_defs:
                     first_sd = next(iter(style_defs.values()))

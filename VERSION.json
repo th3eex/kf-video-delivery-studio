@@ -1,10 +1,17 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.2.12",
-  "build": "20261224.5",
+  "version": "1.2.13",
+  "build": "20261224.6",
   "release_date": "2026-12-24",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.2.13",
+      "date": "2026-12-24",
+      "highlights": [
+        "修复在主副标题混排字幕的注释行（如「（隔板安装建议：…）」）内手动按回车换行后，前几行注释意外变回粗体的问题：识别行首括号/注释标记及 XML 主标题行数，注释行无论手动折成几行均稳定保持 Regular 常规字重与小字号"
+      ]
+    },
     {
       "version": "1.2.12",
       "date": "2026-12-24",

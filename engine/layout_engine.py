@@ -382,13 +382,17 @@ def resolve_ratio_override(raw_override: Optional[Dict[str, Any]], ratio: str) -
     return merged
 
 
-def _split_primary_secondary_text(raw_text: str, tail_line_count: int = 1) -> Tuple[str, str]:
+def _split_primary_secondary_text(
+    raw_text: str,
+    tail_line_count: int = 1,
+    primary_line_count: Optional[int] = None,
+) -> Tuple[str, str]:
     """Split a multi-line/multi-paragraph subtitle into (primary_headline, secondary_note) matching FCPXML mixed styles."""
     text_s = (raw_text or "").strip()
     if not text_s:
         return "", ""
 
-    # 1. Explicit blank-line paragraph break (e.g. "Headline\nSub\n\nNote: ...")
+    # 1. Explicit blank-line paragraph break (e.g. "Headline\nSub\n\nNote line 1\nNote line 2")
     paras = [p.strip() for p in re.split(r"\n\s*\n+", text_s) if p.strip()]
     if len(paras) >= 2:
         return "\n".join(paras[:-1]), paras[-1]
@@ -397,13 +401,20 @@ def _split_primary_secondary_text(raw_text: str, tail_line_count: int = 1) -> Tu
     if len(lines) < 2:
         return text_s, ""
 
-    # 2. Footnote/note marker starting on any line after line 0
-    note_pat = re.compile(r"^(\*|※|注\s*[:：]|note\s*[:：]|hinweis\s*[:：]|nota\s*[:：]|remarque\s*[:：]|ご注意|[（(].+[)）]$)", re.I)
+    # 2. Footnote/note marker starting on any line after line 0 (keeps ALL subsequent manually-wrapped lines in secondary!)
+    note_pat = re.compile(
+        r"^(\*|※|[（(]|注\s*[:：]|注意\s*[:：]|提示\s*[:：]|温馨提示|note\s*[:：]|hinweis\s*[:：]|nota\s*[:：]|remarque\s*[:：]|tip\s*[:：]|ご注意)",
+        re.I,
+    )
     for idx in range(1, len(lines)):
         if note_pat.search(lines[idx]):
             return "\n".join(lines[:idx]), "\n".join(lines[idx:])
 
-    # 3. Fallback: last `tail_line_count` explicit line(s)
+    # 3. Fallback: keep FCPXML primary headline line count so manual Enter breaks inside the footnote stay secondary!
+    if primary_line_count is not None and 1 <= int(primary_line_count) < len(lines):
+        p_cnt = int(primary_line_count)
+        return "\n".join(lines[:p_cnt]), "\n".join(lines[p_cnt:])
+
     k = max(1, min(len(lines) - 1, int(tail_line_count or 1)))
     return "\n".join(lines[:-k]), "\n".join(lines[-k:])
 
@@ -608,7 +619,11 @@ def compute_subtitle_layout(
     # Handle FCPXML mixed primary (bold headline) + secondary (smaller Regular footnote) styles cleanly across all 7 languages!
     mixed_handled = False
     if xml_secondary_style and has_explicit_break:
-        prim_txt, sec_txt = _split_primary_secondary_text(raw_text, int(xml_secondary_style.get("tail_line_count", 1)))
+        prim_txt, sec_txt = _split_primary_secondary_text(
+            raw_text,
+            int(xml_secondary_style.get("tail_line_count", 1)),
+            xml_secondary_style.get("primary_line_count"),
+        )
         if prim_txt and sec_txt:
             sec_ratio = float(xml_secondary_style.get("size_ratio", 0.88))
             sec_wt = str(xml_secondary_style.get("font_weight") or "Regular")
