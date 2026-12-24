@@ -783,16 +783,17 @@ class StudioHandler(BaseHTTPRequestHandler):
                     font_scale = body.get("font_scale")
                     target_langs = TARGET_LANGS if sync_all else [lang]
 
-                    def ensure_ratio_layout(sub_obj: Dict[str, Any], lg_key: str) -> Dict[str, Any]:
+                    def ensure_ratio_layout(sub_obj: Dict[str, Any], lg_key: str, target_ratio: Optional[str] = None) -> Dict[str, Any]:
+                        r_key = target_ratio or ratio
                         ov = sub_obj.setdefault("overrides", {}).setdefault(lg_key, {})
                         if "layouts" not in ov or not isinstance(ov.get("layouts"), dict):
                             # Migrate any legacy flat layout keys strictly into 16:9 bucket
                             leg = {}
-                            for lk in ("snap_preset", "offset_x_pct", "offset_y_pct", "font_scale", "align"):
+                            for lk in ("snap_preset", "offset_x_pct", "offset_y_pct", "font_scale", "align", "follow_16x9"):
                                 if lk in ov:
                                     leg[lk] = ov.pop(lk)
                             ov["layouts"] = {"16:9": leg} if leg else {}
-                        return ov["layouts"].setdefault(ratio, {})
+                        return ov["layouts"].setdefault(r_key, {})
 
                     # Build concise human-readable label for Undo button tooltip
                     batch_prefix = f"批量({len(target_sub_ids)}条) " if is_batch else ""
@@ -800,6 +801,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                         undo_lbl = f"{batch_prefix}重置 {ratio} 排版 ({lang})"
                     elif "text" in body:
                         undo_lbl = f"编辑字幕文案 ({lang})"
+                    elif "follow_16x9" in body:
+                        undo_lbl = f"{batch_prefix}{'开启' if body.get('follow_16x9') else '关闭'}跟随 16:9 位置与比例"
                     elif "snap_preset" in body:
                         undo_lbl = f"{batch_prefix}{ratio} 贴齐安全框"
                     elif "align" in body:
@@ -815,6 +818,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                     else:
                         undo_lbl = f"{batch_prefix}微调 {ratio} 字幕排版"
                     STATE.push_undo(undo_lbl)
+
+                    sync_vert_ratios = bool(body.get("sync_vertical_ratios", False)) and ratio in ("3:4", "9:16")
+                    target_ratios = ["3:4", "9:16"] if sync_vert_ratios else [ratio]
 
                     for sub in proj["subtitles"]:
                         if apply_font_all and font_scale is not None:
@@ -841,7 +847,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                                         if isinstance(ov.get("layouts"), dict):
                                             ov["layouts"].pop(ratio, None)
                                         elif ratio == "16:9":
-                                            for lk in ("snap_preset", "offset_x_pct", "offset_y_pct", "font_scale", "align"):
+                                            for lk in ("snap_preset", "offset_x_pct", "offset_y_pct", "font_scale", "align", "follow_16x9"):
                                                 ov.pop(lk, None)
                                         if (not is_batch) and lg == lang:
                                             ov.pop("text", None)
@@ -849,27 +855,41 @@ class StudioHandler(BaseHTTPRequestHandler):
                                 # Text edits stay on single active subtitle & language
                                 if (not is_batch) and "text" in body:
                                     sub.setdefault("overrides", {}).setdefault(lang, {})["text"] = body["text"]
-                                # Layout changes (snap, alignment, offsets, font scale) are strictly isolated per ratio!
-                                layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align")
+                                # Layout changes (snap, alignment, offsets, font scale, follow_16x9) are strictly isolated per ratio!
+                                layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align", "follow_16x9")
                                 if any(k in body for k in layout_keys):
                                     for lg in target_langs:
-                                        rl = ensure_ratio_layout(sub, lg)
-                                        if font_scale is not None:
-                                            rl["font_scale"] = float(font_scale)
-                                        if "offset_x_pct" in body:
-                                            rl["offset_x_pct"] = float(body["offset_x_pct"])
-                                        if "offset_y_pct" in body:
-                                            rl["offset_y_pct"] = float(body["offset_y_pct"])
-                                        if "snap_preset" in body:
-                                            rl["snap_preset"] = body["snap_preset"] or ""
-                                            if "align" not in body:
-                                                rl.pop("align", None)
-                                        if "align" in body:
-                                            al_v = str(body["align"] or "").strip().lower()
-                                            if al_v in ("left", "center", "right"):
-                                                rl["align"] = al_v
-                                            else:
-                                                rl.pop("align", None)
+                                        for r_item in target_ratios:
+                                            rl = ensure_ratio_layout(sub, lg, r_item)
+                                            if "follow_16x9" in body:
+                                                en = bool(body["follow_16x9"])
+                                                if en:
+                                                    rl["follow_16x9"] = True
+                                                    rl["snap_preset"] = ""
+                                                    rl["offset_x_pct"] = 0.0
+                                                    rl["offset_y_pct"] = 0.0
+                                                    rl["font_scale"] = 1.0
+                                                    rl.pop("align", None)
+                                                else:
+                                                    rl.pop("follow_16x9", None)
+                                            if font_scale is not None:
+                                                rl["font_scale"] = float(font_scale)
+                                            if "offset_x_pct" in body:
+                                                rl["offset_x_pct"] = float(body["offset_x_pct"])
+                                            if "offset_y_pct" in body:
+                                                rl["offset_y_pct"] = float(body["offset_y_pct"])
+                                            if "snap_preset" in body:
+                                                rl["snap_preset"] = body["snap_preset"] or ""
+                                                if body["snap_preset"]:
+                                                    rl.pop("follow_16x9", None)
+                                                if "align" not in body:
+                                                    rl.pop("align", None)
+                                            if "align" in body:
+                                                al_v = str(body["align"] or "").strip().lower()
+                                                if al_v in ("left", "center", "right"):
+                                                    rl["align"] = al_v
+                                                else:
+                                                    rl.pop("align", None)
                     _mark_concurrent_groups(proj["subtitles"])
                     proj["risk"] = analyze_project_risks(proj["subtitles"], STATE.settings["fonts"], STATE.measurer)
                     saved_at = STATE.persist_session()
@@ -1201,7 +1221,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     scope = str(body.get("scope") or "intl").strip().lower()
                     target_langs = TARGET_LANGS if scope == "all" else ["US", "DE", "JP", "ES", "IT", "FR"]
 
-                    layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align")
+                    layout_keys = ("font_scale", "offset_x_pct", "offset_y_pct", "snap_preset", "align", "follow_16x9")
                     scope_label = "全 7 语种" if scope == "all" else "海外 6 语种"
                     if len(target_subs) == 1:
                         undo_title = f"继承第 {target_subs[0]['index']} 条（{source_lang}）至{scope_label}"

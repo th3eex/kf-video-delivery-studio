@@ -236,6 +236,13 @@ def _shot_mode_at(shots: List[Dict[str, Any]], ts: float) -> str:
     return "crop"
 
 
+def _shot_params_at(shots: List[Dict[str, Any]], ts: float) -> Tuple[str, float]:
+    for sh in shots:
+        if sh["start"] <= ts <= sh["end"]:
+            return sh.get("mode", "crop"), float(sh.get("scale", 1.0) or 1.0)
+    return "crop", 1.0
+
+
 def _render_subtitle_pngs(
     subtitles: List[Dict[str, Any]],
     lang: str,
@@ -261,6 +268,7 @@ def _render_subtitle_pngs(
             continue
         ov = sub.get("overrides", {}).get(lang, {})
         mid_ts = (float(sub["start"]) + float(sub["end"])) / 2.0
+        sh_mode, sh_scale = ("crop", 1.0) if native_vertical else _shot_params_at(shots, mid_ts)
         lay = compute_subtitle_layout(
             text=sub["texts"].get(lang, ""),
             lang=lang,
@@ -276,12 +284,15 @@ def _render_subtitle_pngs(
             override=ov,
             concurrent_count=int(sub.get("concurrent_count", 1)),
             concurrent_slot=int(sub.get("concurrent_slot", 0)),
-            shot_mode=("crop" if native_vertical else _shot_mode_at(shots, mid_ts)),
+            shot_mode=sh_mode,
             native_vertical=native_vertical,
+            shot_scale=sh_scale,
         )
         if not lay["text"]:
             continue
         png_path = os.path.join(out_dir, f"{sub['id']}_{lang}_{canvas_w}x{canvas_h}.png")
+        default_mx = round(canvas_w * (0.06 if ratio != "3:4" else 0.08), 1)
+        default_my = round(canvas_h * (0.06 if ratio == "16:9" else 0.07), 1)
         render_items.append({
             "id": sub["id"],
             "text": lay["text"],
@@ -295,8 +306,8 @@ def _render_subtitle_pngs(
             "y": lay["y"],
             "align": lay["align"],
             "anchor": lay["anchor"],
-            "safe_margin_x": round(canvas_w * (0.06 if ratio != "3:4" else 0.08), 1),
-            "safe_margin_y": round(canvas_h * (0.06 if ratio == "16:9" else 0.07), 1),
+            "safe_margin_x": lay.get("safe_margin_x", default_mx),
+            "safe_margin_y": lay.get("safe_margin_y", default_my),
         })
         meta_list.append({
             "id": sub["id"],
@@ -347,8 +358,8 @@ def render_preview_frame(
     lang = preset["lang"]
     native_pass = bool(preset.get("native_passthrough"))
 
-    # Scale preview canvas to max 960px on long side for sub-300ms responsiveness while keeping exact aspect ratio
-    preview_scale = min(1.0, 960.0 / max(w, h))
+    # Scale preview canvas to max 1440px on long side so 200% zoom in vertical review stays razor-sharp!
+    preview_scale = min(1.0, 1440.0 / max(w, h))
     pw = max(2, int(round(w * preview_scale)) // 2 * 2)
     ph = max(2, int(round(h * preview_scale)) // 2 * 2)
 

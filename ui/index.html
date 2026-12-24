@@ -313,6 +313,9 @@
                     <button id="btn-inherit-all" class="btn btn-ghost btn-xs" title="把当前这条字幕的文案、换行及当前画幅排版一键继承给全部 7 语种（含 CN，适合 0.68kg 等通用参数）">同步至全 7 语种</button>
                   </div>
                 </div>
+                <div id="follow-16x9-bar" class="follow16x9-bar hidden">
+                  <button id="btn-follow-16x9" class="btn btn-secondary btn-xs follow16x9-btn" title="让当前（或已多选的）字幕在 3:4 与 9:16 中直接继承 16:9 的精确位置、对齐、换行并按画面等比缩放，精准贴合原画面元素（Cmd+Z 可撤销）">📐 跟随 16:9 位置与比例（3:4 &amp; 9:16 同步）</button>
+                </div>
                 <div class="align-bar">
                   <span class="snap-label">文字对齐</span>
                   <div class="align-btns" id="align-preset-btns">
@@ -364,6 +367,12 @@
                 </div>
                 <span id="native-ratio-pill" class="status-pill hidden">原生竖版直出</span>
                 <div class="preview-meta">
+                  <div class="preview-zoom-group" id="preview-zoom-group" title="放大预览画布精调细节（支持滚轮缩放、鼠标拖拽平移、双击还原）">
+                    <button class="zoom-btn active" data-zoom="1">适配</button>
+                    <button class="zoom-btn" data-zoom="1.5">150%</button>
+                    <button class="zoom-btn" data-zoom="2">200%</button>
+                    <button class="zoom-btn" data-zoom="3">300%</button>
+                  </div>
                   <label class="toggle-chip sm" title="显示字幕边距与社媒界面（如 TikTok 右侧/底部按钮）安全参考线，避免字幕被平台 UI 遮挡">
                     <input type="checkbox" id="chk-safe-guides" />
                     <span>安全线</span>
@@ -373,7 +382,7 @@
                 </div>
               </div>
 
-              <div class="preview-canvas-wrap">
+              <div class="preview-canvas-wrap" id="preview-canvas-wrap">
                 <div class="preview-stage" id="preview-stage">
                   <img id="preview-img" class="preview-img" alt="实时预览帧" />
                   <div id="preview-guides" class="safe-guides hidden"></div>
@@ -397,6 +406,7 @@
                       <button id="btn-select-all-shots" class="btn btn-ghost btn-xs" title="全选所有镜头进行批量构图设置 (Cmd+A)，支持鼠标框选、Cmd+点击、Shift+连选">全选镜头</button>
                       <button id="btn-split-shot" class="btn btn-ghost btn-xs" title="在当前进度条时间点将镜头一分为二，方便前后分别构图">✂ 拆分镜头</button>
                       <button id="btn-detect-shots" class="btn btn-ghost btn-xs" title="用画面转场检测自动识别全部镜头切点（适用于单条成片或复合片段 XML）">⚡ 自动识镜头</button>
+                      <button id="btn-toggle-shot-panel" class="btn btn-secondary btn-xs" title="收起镜头条以将竖版预览画布拉满放大，随时可再展开">▾ 收起镜头</button>
                     </div>
                   </div>
                   <div id="active-shot-controls" class="shot-mode-bar">

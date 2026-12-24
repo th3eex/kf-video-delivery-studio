@@ -36,6 +36,10 @@ const state = {
   onlyWarnings: false,
   activeView: "workspace",
   previewTs: 10.0,
+  previewZoom: 1.0,
+  previewPanX: 0,
+  previewPanY: 0,
+  shotPanelCollapsed: false,
   previewTimer: null,
   uiSaveTimer: null,
 };
@@ -1049,11 +1053,55 @@ function renderReviewStage() {
     $("#rng-off-y").value = oy;
     $("#lbl-off-y").textContent = `${Math.round(oy * 100)}%`;
 
+    // Update follow-16:9 toggle bar (visible in 3:4 / 9:16 landscape reframe mode)
+    const isVertReframe = !isNativeVerticalProject() && (state.reviewRatio === "3:4" || state.reviewRatio === "9:16");
+    const f16Bar = $("#follow-16x9-bar");
+    const f16Btn = $("#btn-follow-16x9");
+    if (f16Bar) f16Bar.classList.toggle("hidden", !isVertReframe);
+    if (f16Btn && isVertReframe) {
+      const selSubsForF16 = p.subtitles.filter((s) => state.selectedSubIds.has(s.id));
+      const allFollow = selSubsForF16.length > 0 && selSubsForF16.every((s) => Boolean(getRatioLayoutOverride(s, lg, state.reviewRatio).follow_16x9));
+      f16Btn.classList.toggle("active", allFollow);
+      if (isMultiSub) {
+        f16Btn.textContent = allFollow
+          ? `✓ 已批量跟随 16:9 位置与比例（${subSelCount} 条 · 点击取消）`
+          : `📐 批量让 ${subSelCount} 条跟随 16:9 位置与比例（3:4 & 9:16）`;
+      } else {
+        f16Btn.textContent = allFollow
+          ? "✓ 已跟随 16:9 位置与比例（点击恢复默认）"
+          : "📐 跟随 16:9 位置与比例（3:4 & 9:16 同步）";
+      }
+    }
+
     // Update alignment buttons highlight
     const selSubs = p.subtitles.filter((s) => state.selectedSubIds.has(s.id));
     const selAligns = selSubs.map((s) => getEffectiveSubAlign(s, getRatioLayoutOverride(s, lg, state.reviewRatio), state.reviewRatio));
     const activeAlign = selAligns.length && selAligns.every((a) => a === selAligns[0]) ? selAligns[0] : "";
-    $$("#align-preset-btns .align-btn").forEach((b) => {
+    $("#btn-follow-16x9").onclick = () => {
+    if (!state.project) return;
+    const targetIds = getSelectedSubIds();
+    if (!targetIds.length) return;
+    const lg = state.reviewLang;
+    const selSubs = state.project.subtitles.filter((s) => targetIds.includes(s.id));
+    const allFollow = selSubs.length > 0 && selSubs.every((s) => Boolean(getRatioLayoutOverride(s, lg, state.reviewRatio).follow_16x9));
+    const nextVal = !allFollow;
+    $("#rng-font-scale").value = "1";
+    $("#lbl-font-scale").textContent = "100%";
+    $("#rng-off-x").value = "0";
+    $("#lbl-off-x").textContent = "0%";
+    $("#rng-off-y").value = "0";
+    $("#lbl-off-y").textContent = "0%";
+    saveCurrentSubtitleEdit({ follow_16x9: nextVal, sync_vertical_ratios: true });
+    const countTxt = targetIds.length > 1 ? `已选 ${targetIds.length} 条字幕` : "当前字幕";
+    showToast(
+      nextVal
+        ? `📐 ${countTxt}已按 16:9 画面精确位置与比例等比缩放（3:4 与 9:16 已同步，可继续微调）`
+        : `${countTxt}已取消跟随 16:9，恢复默认竖屏顶部布局`,
+      3000
+    );
+  };
+
+  $$("#align-preset-btns .align-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.align === activeAlign);
     });
 
@@ -1112,7 +1160,16 @@ function renderShotPanel() {
     }
   }
   const isVert = !isNativeVert && (state.reviewRatio === "3:4" || state.reviewRatio === "9:16");
+  const rightCard = $(".review-right");
   panel.classList.toggle("hidden", !isVert);
+  panel.classList.toggle("collapsed", Boolean(state.shotPanelCollapsed));
+  if (rightCard) {
+    rightCard.classList.toggle("has-open-shots", isVert && !state.shotPanelCollapsed);
+  }
+  const toggleBtn = $("#btn-toggle-shot-panel");
+  if (toggleBtn) {
+    toggleBtn.textContent = state.shotPanelCollapsed ? "▸ 展开镜头" : "▾ 收起镜头";
+  }
   if (!isVert || !state.project) return;
 
   const shots = state.project.shots || [];
@@ -2137,6 +2194,30 @@ function bindEvents() {
   bindSubSliderReset("#rng-off-x", "#lbl-off-x", "offset_x_pct", 0, "0%", "微调水平归零 (0%)");
   bindSubSliderReset("#rng-off-y", "#lbl-off-y", "offset_y_pct", 0, "0%", "微调垂直归零 (0%)");
 
+  $("#btn-follow-16x9").onclick = () => {
+    if (!state.project) return;
+    const targetIds = getSelectedSubIds();
+    if (!targetIds.length) return;
+    const lg = state.reviewLang;
+    const selSubs = state.project.subtitles.filter((s) => targetIds.includes(s.id));
+    const allFollow = selSubs.length > 0 && selSubs.every((s) => Boolean(getRatioLayoutOverride(s, lg, state.reviewRatio).follow_16x9));
+    const nextVal = !allFollow;
+    $("#rng-font-scale").value = "1";
+    $("#lbl-font-scale").textContent = "100%";
+    $("#rng-off-x").value = "0";
+    $("#lbl-off-x").textContent = "0%";
+    $("#rng-off-y").value = "0";
+    $("#lbl-off-y").textContent = "0%";
+    saveCurrentSubtitleEdit({ follow_16x9: nextVal, sync_vertical_ratios: true });
+    const countTxt = targetIds.length > 1 ? `已选 ${targetIds.length} 条字幕` : "当前字幕";
+    showToast(
+      nextVal
+        ? `📐 ${countTxt}已按 16:9 画面精确位置与比例等比缩放（3:4 与 9:16 已同步，可继续微调）`
+        : `${countTxt}已取消跟随 16:9，恢复默认竖屏顶部布局`,
+      3000
+    );
+  };
+
   $$("#align-preset-btns .align-btn").forEach((b) => {
     b.onclick = () => {
       const al = b.dataset.align;
@@ -2213,10 +2294,99 @@ function bindEvents() {
     showToast(`已将字号比例应用至${scope}字幕`);
   };
 
+  // Preview zoom & drag-to-pan (1x / 1.5x / 2x / 3x + wheel zoom + drag pan + double-click reset)
+  const applyPreviewTransform = () => {
+    const stage = $("#preview-stage");
+    const wrap = $("#preview-canvas-wrap");
+    const z = Math.max(1, Math.min(3.5, state.previewZoom));
+    state.previewZoom = z;
+    if (z <= 1.01) {
+      state.previewPanX = 0;
+      state.previewPanY = 0;
+    }
+    if (stage) {
+      stage.style.transform = z <= 1.01
+        ? ""
+        : `translate(${state.previewPanX}px, ${state.previewPanY}px) scale(${z.toFixed(3)})`;
+    }
+    if (wrap) wrap.classList.toggle("zoomed", z > 1.01);
+    $$("#preview-zoom-group .zoom-btn").forEach((btn) => {
+      const bz = parseFloat(btn.dataset.zoom);
+      btn.classList.toggle("active", Math.abs(bz - z) < 0.12);
+    });
+  };
+  const resetPreviewZoom = () => {
+    state.previewZoom = 1.0;
+    state.previewPanX = 0;
+    state.previewPanY = 0;
+    applyPreviewTransform();
+  };
+
+  $$("#preview-zoom-group .zoom-btn").forEach((btn) => {
+    btn.onclick = () => {
+      state.previewZoom = parseFloat(btn.dataset.zoom) || 1.0;
+      if (state.previewZoom <= 1.01) {
+        state.previewPanX = 0;
+        state.previewPanY = 0;
+      }
+      applyPreviewTransform();
+    };
+  });
+
+  (() => {
+    const wrap = $("#preview-canvas-wrap");
+    if (!wrap) return;
+    let panning = false;
+    let sx = 0, sy = 0, bx = 0, by = 0;
+    wrap.addEventListener("wheel", (ev) => {
+      ev.preventDefault();
+      const delta = ev.deltaY < 0 ? 0.2 : -0.2;
+      state.previewZoom = Math.max(1.0, Math.min(3.5, state.previewZoom + delta));
+      applyPreviewTransform();
+    }, { passive: false });
+    wrap.addEventListener("dblclick", () => {
+      if (state.previewZoom > 1.05) {
+        resetPreviewZoom();
+      } else {
+        state.previewZoom = 2.0;
+        applyPreviewTransform();
+      }
+    });
+    wrap.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0 || state.previewZoom <= 1.01) return;
+      panning = true;
+      sx = ev.clientX;
+      sy = ev.clientY;
+      bx = state.previewPanX;
+      by = state.previewPanY;
+      wrap.classList.add("dragging");
+      const onMove = (me) => {
+        if (!panning) return;
+        state.previewPanX = bx + (me.clientX - sx);
+        state.previewPanY = by + (me.clientY - sy);
+        applyPreviewTransform();
+      };
+      const onUp = () => {
+        panning = false;
+        wrap.classList.remove("dragging");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  })();
+
+  $("#btn-toggle-shot-panel").onclick = () => {
+    state.shotPanelCollapsed = !state.shotPanelCollapsed;
+    renderShotPanel();
+  };
+
   $$("#preview-ratio-tabs .seg-btn").forEach((b) => {
     b.onclick = () => {
       state.reviewRatio = b.dataset.ratio;
       clampReviewLangToRatio();
+      resetPreviewZoom();
       $$("#preview-ratio-tabs .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
       // Re-render editor controls so sliders & snap highlight immediately reflect this ratio's independent layout
       renderReviewStage();
