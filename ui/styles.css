@@ -56,6 +56,7 @@ html, body {
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -68,6 +69,7 @@ input, textarea, select {
   border-radius: var(--radius-sm);
   padding: 6px 10px;
   outline: none;
+  -webkit-user-select: text;
   user-select: text;
 }
 input:focus, textarea:focus, select:focus {
@@ -993,15 +995,20 @@ input:focus, textarea:focus, select:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  min-height: 26px;
 }
 .sub-sel-summary {
   font-size: 11px;
   color: var(--text-3);
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 .sub-sel-summary.multi {
   color: var(--accent);
@@ -1011,14 +1018,21 @@ input:focus, textarea:focus, select:focus {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+}
+.sub-list-tools .btn {
+  white-space: nowrap;
 }
 .sub-list {
   flex: 1;
+  min-height: 110px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding-right: 4px;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .sub-item {
   padding: 9px 10px;
@@ -1217,10 +1231,14 @@ input:focus, textarea:focus, select:focus {
 .ctrl-inline input[type="range"] { flex: 1; }
 .sub-editor {
   border-top: 1px solid var(--border);
-  padding-top: 10px;
+  padding-top: 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  max-height: 64%;
+  overflow-y: auto;
+  flex-shrink: 0;
+  padding-right: 2px;
 }
 .editor-head {
   display: flex;

@@ -936,14 +936,14 @@ function renderReviewStage() {
   if (selSummaryEl) {
     selSummaryEl.classList.toggle("multi", isMultiSub);
     selSummaryEl.textContent = isMultiSub
-      ? `已多选 ${subSelCount} 条字幕 · 批量模式 (Esc 退出)`
-      : `共 ${visibleSubs.length} 条字幕 · Cmd/Shift 多选`;
+      ? `已多选 ${subSelCount} 条 · 批量模式`
+      : `共 ${visibleSubs.length} 条 · Cmd/Shift 多选`;
   }
   const allSubBtn = $("#btn-select-all-subs");
   if (allSubBtn) {
     allSubBtn.textContent = visibleSubs.length > 1 && visibleSubs.every((s) => state.selectedSubIds.has(s.id))
       ? "取消全选"
-      : "全选字幕";
+      : "全选";
   }
   const clearSubSelBtn = $("#btn-clear-sub-sel");
   if (clearSubSelBtn) clearSubSelBtn.classList.toggle("hidden", !isMultiSub);
@@ -981,6 +981,11 @@ function renderReviewStage() {
       <div class="sub-item-text">${escapeHtml(r.wrapped_text || "(空)")}</div>
       ${noteHtml}
     `;
+    item.onmousedown = (ev) => {
+      if (ev.shiftKey || ev.metaKey || ev.ctrlKey) {
+        ev.preventDefault();
+      }
+    };
     item.onclick = (ev) => {
       if (ev.shiftKey && state.lastSubAnchorId) {
         const aIdx = visibleSubs.findIndex((x) => x.id === state.lastSubAnchorId);

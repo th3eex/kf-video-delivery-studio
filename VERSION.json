@@ -1,10 +1,18 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.2.10",
-  "build": "20261224.3",
+  "version": "1.2.11",
+  "build": "20261224.4",
   "release_date": "2026-12-24",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.2.11",
+      "date": "2026-12-24",
+      "highlights": [
+        "修复 macOS WKWebView 中使用 Shift/Cmd 多选字幕或镜头时误触发蓝色文字反选的问题（补全 -webkit-user-select: none 并拦截多选 mousedown 默认文本选中），操作手感顺滑如原生软件",
+        "优化左侧字幕列表工具栏与编辑区空间分配：防止「全选 / 取消」按钮竖向折行及批量模式下列表顶部被裁切"
+      ]
+    },
     {
       "version": "1.2.10",
       "date": "2026-12-24",
