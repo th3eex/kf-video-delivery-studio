@@ -1485,6 +1485,15 @@ input:focus, textarea:focus, select:focus {
   color: var(--text-2) !important;
   border: 1px solid var(--border-strong);
 }
+.shot-indep-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(10, 132, 255, 0.14);
+  color: #0a84ff;
+  white-space: nowrap;
+}
 .shot-mode-bar { display: flex; gap: 5px; flex-wrap: wrap; }
 .mode-btn {
   border: 1px solid var(--border-strong);

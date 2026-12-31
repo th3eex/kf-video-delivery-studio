@@ -826,14 +826,17 @@ class StudioHandler(BaseHTTPRequestHandler):
                         undo_lbl = f"{batch_prefix}微调 {ratio} 字幕排版"
                     STATE.push_undo(undo_lbl)
 
-                    sync_vert_ratios = bool(body.get("sync_vertical_ratios", False)) and ratio in ("3:4", "9:16")
+                    # Strictly ONE-WAY vertical inheritance: 3:4 -> 9:16!
+                    # Editing in 3:4 can propagate to 9:16; editing in 9:16 NEVER modifies 3:4.
+                    sync_vert_ratios = bool(body.get("sync_vertical_ratios", False)) and ratio == "3:4"
                     target_ratios = ["3:4", "9:16"] if sync_vert_ratios else [ratio]
 
                     for sub in proj["subtitles"]:
                         if apply_font_all and font_scale is not None:
                             for lg in target_langs:
-                                rl = ensure_ratio_layout(sub, lg)
-                                rl["font_scale"] = float(font_scale)
+                                for r_item in target_ratios:
+                                    rl = ensure_ratio_layout(sub, lg, r_item)
+                                    rl["font_scale"] = float(font_scale)
                         if sub["id"] in target_sub_ids:
                             if "enabled" in body:
                                 sub["enabled"] = bool(body["enabled"])
@@ -847,12 +850,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                             if "fade_out" in body and body["fade_out"] is not None:
                                 sub["fade_out"] = round(max(0.0, float(body["fade_out"])), 3)
                             if body.get("reset"):
-                                # Reset layout strictly for the active ratio without disturbing other ratios!
+                                # Reset layout for target_ratios (3:4 -> optionally 9:16; 9:16 NEVER touches 3:4)
                                 for lg in target_langs:
                                     ov = sub.get("overrides", {}).get(lg)
                                     if isinstance(ov, dict):
                                         if isinstance(ov.get("layouts"), dict):
-                                            ov["layouts"].pop(ratio, None)
+                                            for r_item in target_ratios:
+                                                ov["layouts"].pop(r_item, None)
                                         elif ratio == "16:9":
                                             for lk in ("snap_preset", "offset_x_pct", "offset_y_pct", "font_scale", "align", "follow_16x9"):
                                                 ov.pop(lk, None)
@@ -988,7 +992,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                     ratio = str(body.get("ratio") or "3:4")
                     if ratio not in ("3:4", "9:16"):
                         ratio = "3:4"
-                    sync_ratios = bool(body.get("sync_ratios", True))
+                    inherit_from_3x4 = bool(body.get("inherit_from_3x4", False))
+                    # Strictly ONE-WAY inheritance: 3:4 -> 9:16!
+                    # Editing in 3:4 propagates to 9:16 when sync_ratios=True; editing in 9:16 NEVER affects 3:4.
+                    sync_ratios = bool(body.get("sync_ratios", True)) and (ratio == "3:4") and (not inherit_from_3x4)
                     target_ratios = ["3:4", "9:16"] if sync_ratios else [ratio]
 
                     mode_lbl_map = {
@@ -997,8 +1004,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "lr_to_tb": "左右→上下分屏",
                         "custom_scale": "自由缩放",
                     }
-                    scope_tag = "3:4 & 9:16" if sync_ratios else f"仅 {ratio}"
-                    if len(target_ids) > 1:
+                    scope_tag = "3:4→9:16" if sync_ratios else f"仅 {ratio}"
+                    if inherit_from_3x4:
+                        undo_lbl = f"还原 {len(target_ids)} 个 9:16 镜头继承自 3:4"
+                    elif len(target_ids) > 1:
                         if "mode" in body:
                             ml = mode_lbl_map.get(body["mode"], body["mode"])
                             undo_lbl = f"批量设置 {len(target_ids)} 个镜头为「{ml}」({scope_tag})"
@@ -1024,16 +1033,19 @@ class StudioHandler(BaseHTTPRequestHandler):
                                         "offset_x": float(sh.get("offset_x", 0.0) or 0.0),
                                         "scale": float(sh.get("scale", 1.0) or 1.0),
                                     }
-                            for rk in target_ratios:
-                                rcfg = sh["ratios"][rk]
-                                if "mode" in body:
-                                    rcfg["mode"] = body["mode"]
-                                if "offset_x" in body:
-                                    rcfg["offset_x"] = max(-1.0, min(1.0, float(body["offset_x"])))
-                                if "scale" in body:
-                                    rcfg["scale"] = max(0.55, min(1.0, float(body["scale"])))
-                            # Keep legacy flat fields in sync when linked or editing 3:4
-                            if sync_ratios or ratio == "3:4":
+                            if inherit_from_3x4:
+                                sh["ratios"]["9:16"] = dict(sh["ratios"]["3:4"])
+                            else:
+                                for rk in target_ratios:
+                                    rcfg = sh["ratios"][rk]
+                                    if "mode" in body:
+                                        rcfg["mode"] = body["mode"]
+                                    if "offset_x" in body:
+                                        rcfg["offset_x"] = max(-1.0, min(1.0, float(body["offset_x"])))
+                                    if "scale" in body:
+                                        rcfg["scale"] = max(0.55, min(1.0, float(body["scale"])))
+                            # Keep legacy flat fields aligned with 3:4
+                            if ratio == "3:4":
                                 sh["mode"] = sh["ratios"]["3:4"]["mode"]
                                 sh["offset_x"] = sh["ratios"]["3:4"]["offset_x"]
                                 sh["scale"] = sh["ratios"]["3:4"]["scale"]
@@ -1470,21 +1482,25 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "follow_16x9", "free_x", "free_y", "free_anchor", "free_max_w_pct",
                     )
 
+                    align_sync_vert = bool(body.get("sync_vertical_ratios", False)) and ratio == "3:4"
+                    align_target_ratios = ["3:4", "9:16"] if align_sync_vert else [ratio]
+
                     def set_ratio_layout(sub_obj: Dict[str, Any], lg_key: str, patch: Dict[str, Any]) -> None:
                         ov = sub_obj.setdefault("overrides", {}).setdefault(lg_key, {})
                         if "layouts" not in ov or not isinstance(ov.get("layouts"), dict):
                             leg = {k: ov.pop(k) for k in layout_keys if k in ov}
                             ov["layouts"] = {"16:9": leg} if leg else {}
-                        rl = ov["layouts"].setdefault(ratio, {})
-                        rl.pop("follow_16x9", None)
-                        rl["snap_preset"] = ""
-                        rl["offset_x_pct"] = 0.0
-                        rl["offset_y_pct"] = 0.0
-                        for k, v in patch.items():
-                            if v is None:
-                                rl.pop(k, None)
-                            else:
-                                rl[k] = v
+                        for r_item in align_target_ratios:
+                            rl = ov["layouts"].setdefault(r_item, {})
+                            rl.pop("follow_16x9", None)
+                            rl["snap_preset"] = ""
+                            rl["offset_x_pct"] = 0.0
+                            rl["offset_y_pct"] = 0.0
+                            for k, v in patch.items():
+                                if v is None:
+                                    rl.pop(k, None)
+                                else:
+                                    rl[k] = v
 
                     if mode == "distribute_h":
                         # Sort selected subtitles left-to-right (by current x, then subtitle index)

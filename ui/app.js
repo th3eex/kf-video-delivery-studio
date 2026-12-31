@@ -1070,14 +1070,17 @@ function renderReviewStage() {
       const selSubsForF16 = p.subtitles.filter((s) => state.selectedSubIds.has(s.id));
       const allFollow = selSubsForF16.length > 0 && selSubsForF16.every((s) => Boolean(getRatioLayoutOverride(s, lg, state.reviewRatio).follow_16x9));
       f16Btn.classList.toggle("active", allFollow);
+      const scopeTxt = state.reviewRatio === "3:4"
+        ? (state.syncShotRatios ? "3:4→9:16 同步" : "仅 3:4")
+        : "仅 9:16，不影响 3:4";
       if (isMultiSub) {
         f16Btn.textContent = allFollow
           ? `✓ 已批量跟随 16:9 位置与比例（${subSelCount} 条 · 点击取消）`
-          : `📐 批量让 ${subSelCount} 条跟随 16:9 位置与比例（3:4 & 9:16）`;
+          : `📐 批量让 ${subSelCount} 条跟随 16:9 位置与比例（${scopeTxt}）`;
       } else {
         f16Btn.textContent = allFollow
           ? "✓ 已跟随 16:9 位置与比例（点击恢复默认）"
-          : "📐 跟随 16:9 位置与比例（3:4 & 9:16 同步）";
+          : `📐 跟随 16:9 位置与比例（${scopeTxt}）`;
       }
     }
 
@@ -1099,12 +1102,14 @@ function renderReviewStage() {
     $("#lbl-off-x").textContent = "0%";
     $("#rng-off-y").value = "0";
     $("#lbl-off-y").textContent = "0%";
-    saveCurrentSubtitleEdit({ follow_16x9: nextVal, sync_vertical_ratios: true });
+    const syncTo916 = state.reviewRatio === "3:4" && state.syncShotRatios;
+    saveCurrentSubtitleEdit({ follow_16x9: nextVal, sync_vertical_ratios: syncTo916 });
     const countTxt = targetIds.length > 1 ? `已选 ${targetIds.length} 条字幕` : "当前字幕";
+    const ratioNote = syncTo916 ? "已同步至 9:16" : `仅作用于 ${state.reviewRatio}，不影响 3:4`;
     showToast(
       nextVal
-        ? `📐 ${countTxt}已按 16:9 画面精确位置与比例等比缩放（3:4 与 9:16 已同步，可继续微调）`
-        : `${countTxt}已取消跟随 16:9，恢复默认竖屏顶部布局`,
+        ? `📐 ${countTxt}已按 16:9 画面精确位置与比例等比缩放（${ratioNote}，可继续微调）`
+        : `${countTxt}已取消跟随 16:9（${ratioNote}）`,
       3000
     );
   };
@@ -1221,17 +1226,25 @@ function renderShotPanel() {
   const isMulti = selCount > 1;
 
   const curRatio = state.reviewRatio === "9:16" ? "9:16" : "3:4";
+  const is916 = curRatio === "9:16";
+  const syncWrap = $("#sync-shot-chip-wrap");
   const syncChk = $("#chk-sync-shot-ratios");
+  const indepPill = $("#shot-916-indep-pill");
+  const inheritBtn = $("#btn-inherit-shot-3x4");
+  if (syncWrap) syncWrap.classList.toggle("hidden", is916);
+  if (indepPill) indepPill.classList.toggle("hidden", !is916);
+  if (inheritBtn) inheritBtn.classList.toggle("hidden", !is916);
   if (syncChk) {
     syncChk.checked = state.syncShotRatios;
-    const chip = syncChk.closest(".sync-shot-chip");
-    if (chip) chip.classList.toggle("unlinked", !state.syncShotRatios);
+    if (syncWrap) syncWrap.classList.toggle("unlinked", !state.syncShotRatios);
   }
 
   const titleEl = $(".shot-panel-title");
   if (titleEl) {
     const selHtml = isMulti ? `<span class="shot-sel-pill">已选 ${selCount} 个 · 批量操作</span>` : "";
-    const linkDesc = state.syncShotRatios ? "3:4 与 9:16 联动" : `仅修改 ${curRatio} 独立构图`;
+    const linkDesc = is916
+      ? "继承自 3:4 · 单独修改不影响 3:4"
+      : (state.syncShotRatios ? "3:4 自动同步至 9:16" : "仅修改 3:4");
     titleEl.innerHTML = `按 FCPXML 镜头分段构图（共 ${shots.length} 个镜头 · ${linkDesc}）${selHtml}`;
   }
   const allBtn = $("#btn-select-all-shots");
@@ -1374,6 +1387,7 @@ async function saveCurrentSubtitleEdit(extra = {}) {
     lang: state.reviewLang,
     ratio: state.reviewRatio,
     sync_layout_all_langs: state.syncLayoutAllLangs,
+    sync_vertical_ratios: state.reviewRatio === "3:4" && state.syncShotRatios,
     ...extra,
   };
   // Only send text override when user actually edited text (and never in multi-select mode)
@@ -2314,6 +2328,7 @@ function bindEvents() {
         ratio: state.reviewRatio,
         mode,
         sync_layout_all_langs: state.syncLayoutAllLangs,
+        sync_vertical_ratios: state.reviewRatio === "3:4" && state.syncShotRatios,
       });
       state.project = res.project;
       if (res.saved_at) markAutoSaved(res.saved_at);
@@ -2543,41 +2558,67 @@ function bindEvents() {
   $("#btn-prev-sub").onclick = () => stepSubtitle(-1);
   $("#btn-next-sub").onclick = () => stepSubtitle(1);
 
-  // 3:4 & 9:16 shot framing link toggle (default ON; uncheck to customize current ratio independently)
+  // Strictly one-way 3:4 -> 9:16 sync toggle (shown in 3:4; 9:16 edits NEVER affect 3:4!)
   $("#chk-sync-shot-ratios").onchange = (ev) => {
     state.syncShotRatios = ev.target.checked;
-    renderShotPanel();
+    renderReviewStage();
     persistUiState();
     showToast(
       state.syncShotRatios
-        ? "已开启 3:4 与 9:16 镜头构图联动（修改任一画幅将自动同步另一画幅）"
-        : `已取消联动：后续镜头构图仅修改当前 ${state.reviewRatio} 画幅，互不干扰`,
-      2600,
+        ? "已开启单向同步：在 3:4 中的修改会自动继承给 9:16（在 9:16 中单独修改永远不影响 3:4）"
+        : "已暂停同步：后续在 3:4 中的修改仅作用于 3:4，不再覆盖 9:16",
+      2800,
     );
   };
 
-  // Per-shot mode buttons (supports batch applying to all selected shots + linked/independent ratios!)
+  // One-click revert selected 9:16 shot(s) back to inherit from 3:4
+  $("#btn-inherit-shot-3x4").onclick = async () => {
+    if (!state.project) return;
+    const targetIds = getSelectedShotIds();
+    if (!targetIds.length) return;
+    const { shots, saved_at, undo } = await api("/api/project/update-shot", {
+      shot_ids: targetIds,
+      ratio: "9:16",
+      inherit_from_3x4: true,
+    });
+    state.project.shots = shots;
+    if (saved_at) markAutoSaved(saved_at);
+    updateUndoButtons(undo);
+    renderShotPanel();
+    requestPreview(true);
+    showToast(
+      targetIds.length > 1
+        ? `已将 ${targetIds.length} 个 9:16 镜头恢复为继承 3:4 构图`
+        : "已将当前 9:16 镜头恢复为继承 3:4 构图",
+      2000,
+    );
+  };
+
+  // Per-shot mode buttons (3:4 syncs -> 9:16 when checked; 9:16 ALWAYS independent of 3:4!)
   $$("#active-shot-controls .mode-btn").forEach((b) => {
     b.onclick = async () => {
       if (!state.project) return;
       const targetIds = getSelectedShotIds();
       if (!targetIds.length) return;
+      const doSyncTo916 = state.reviewRatio === "3:4" && state.syncShotRatios;
       const { shots, saved_at, undo } = await api("/api/project/update-shot", {
         shot_ids: targetIds,
         mode: b.dataset.mode,
         ratio: state.reviewRatio,
-        sync_ratios: state.syncShotRatios,
+        sync_ratios: doSyncTo916,
       });
       state.project.shots = shots;
       if (saved_at) markAutoSaved(saved_at);
       updateUndoButtons(undo);
       renderShotPanel();
       requestPreview(true);
-      const scopeTag = state.syncShotRatios ? "3:4 & 9:16" : `仅 ${state.reviewRatio}`;
+      const scopeTag = doSyncTo916 ? "3:4→9:16" : `仅 ${state.reviewRatio}`;
       if (targetIds.length > 1) {
         showToast(`已将 ${targetIds.length} 个镜头批量设为「${MODE_LABELS[b.dataset.mode] || b.dataset.mode}」（${scopeTag}）`, 2200);
-      } else if (!state.syncShotRatios) {
-        showToast(`已单独修改 ${state.reviewRatio} 构图为「${MODE_LABELS[b.dataset.mode] || b.dataset.mode}」`, 1800);
+      } else if (state.reviewRatio === "9:16") {
+        showToast(`已单独修改 9:16 为「${MODE_LABELS[b.dataset.mode] || b.dataset.mode}」（不影响 3:4）`, 1800);
+      } else if (!doSyncTo916) {
+        showToast(`已单独修改 3:4 为「${MODE_LABELS[b.dataset.mode] || b.dataset.mode}」`, 1800);
       }
     };
   });
@@ -2697,9 +2738,10 @@ function bindEvents() {
     clearTimeout(shotDebounce);
     shotDebounce = setTimeout(async () => {
       const scfg = getShotCfgForRatio(sh, state.reviewRatio);
+      const doSyncTo916 = state.reviewRatio === "3:4" && state.syncShotRatios;
       const body = scfg.mode === "custom_scale"
-        ? { shot_ids: targetIds, scale: v, ratio: state.reviewRatio, sync_ratios: state.syncShotRatios }
-        : { shot_ids: targetIds, offset_x: v, ratio: state.reviewRatio, sync_ratios: state.syncShotRatios };
+        ? { shot_ids: targetIds, scale: v, ratio: state.reviewRatio, sync_ratios: doSyncTo916 }
+        : { shot_ids: targetIds, offset_x: v, ratio: state.reviewRatio, sync_ratios: doSyncTo916 };
       const { shots, saved_at, undo } = await api("/api/project/update-shot", body);
       state.project.shots = shots;
       if (saved_at) markAutoSaved(saved_at);
@@ -2720,9 +2762,10 @@ function bindEvents() {
     $("#rng-shot-val").value = String(defVal);
     const lbl = $("#lbl-shot-val");
     if (lbl) lbl.textContent = `${Math.round(defVal * 100)}%`;
+    const doSyncTo916 = state.reviewRatio === "3:4" && state.syncShotRatios;
     const body = isScale
-      ? { shot_ids: targetIds, scale: defVal, ratio: state.reviewRatio, sync_ratios: state.syncShotRatios }
-      : { shot_ids: targetIds, offset_x: defVal, ratio: state.reviewRatio, sync_ratios: state.syncShotRatios };
+      ? { shot_ids: targetIds, scale: defVal, ratio: state.reviewRatio, sync_ratios: doSyncTo916 }
+      : { shot_ids: targetIds, offset_x: defVal, ratio: state.reviewRatio, sync_ratios: doSyncTo916 };
     const { shots, saved_at, undo } = await api("/api/project/update-shot", body);
     state.project.shots = shots;
     if (saved_at) markAutoSaved(saved_at);
