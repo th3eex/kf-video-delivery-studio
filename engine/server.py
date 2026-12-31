@@ -52,7 +52,7 @@ from .config import (
     save_settings,
 )
 from .fcpxml_parser import parse_timeline_file
-from .layout_engine import TextMeasurer, analyze_project_risks, compute_subtitle_layout
+from .layout_engine import TextMeasurer, analyze_project_risks, compute_same_band_box_pct, compute_subtitle_layout
 from .logger import LOGGER, LOGS_DIR, collect_diagnostics, load_version_info
 from .renderer import (
     detect_scene_shots,
@@ -158,8 +158,8 @@ class AppState:
                     sh["thumb_url"] = f"/api/file?path={tp}"
                 else:
                     missing_thumbs = True
-            # Reuse cached risk immediately; only compute if missing
-            if not proj.get("risk"):
+            # Reuse cached risk immediately; recompute if missing or layout engine upgraded
+            if not proj.get("risk") or proj.get("risk", {}).get("layout_engine_ver") != 2:
                 proj["risk"] = analyze_project_risks(proj.get("subtitles", []), self.settings["fonts"], self.measurer)
             self.current_project = proj
             self.restored_from_cache = True
@@ -1447,6 +1447,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                             xml_font_size=s.get("font_size"),
                             xml_font_weight=s.get("font_weight"),
                             xml_secondary_style=s.get("xml_secondary_style"),
+                            concurrent_box_pct=compute_same_band_box_pct(s, proj.get("subtitles", []), lang),
                         )
                         cur_coords[s["id"]] = {
                             "nx": max(0.02, min(0.98, float(lay["x"]) / float(cw))),

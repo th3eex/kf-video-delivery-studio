@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .config import find_binary
-from .layout_engine import TextMeasurer, compute_subtitle_layout, get_text_renderer_bin
+from .layout_engine import TextMeasurer, compute_same_band_box_pct, compute_subtitle_layout, get_text_renderer_bin
 from .xmp_tagger import SYNTHETIC_TAG, write_synthetic_performer_tag
 
 
@@ -315,6 +315,7 @@ def _render_subtitle_pngs(
             xml_font_size=sub.get("font_size"),
             xml_font_weight=sub.get("font_weight"),
             xml_secondary_style=sub.get("xml_secondary_style"),
+            concurrent_box_pct=compute_same_band_box_pct(sub, subtitles, lang),
         )
         if not lay["text"]:
             continue

@@ -421,6 +421,49 @@ def _split_primary_secondary_text(
     return "\n".join(lines[:-k]), "\n".join(lines[-k:])
 
 
+def compute_same_band_box_pct(
+    sub: Dict[str, Any],
+    all_subs: Optional[List[Dict[str, Any]]],
+    lang: str = "US",
+) -> Optional[float]:
+    """Compute safe 16:9 max width ratio for a subtitle considering only truly competing same-band siblings.
+
+    Subtitles overlapping in time but on different vertical bands (e.g. bottom-left vs top-right
+    or bottom-left vs screen center) do NOT compete horizontally and keep full 72% width.
+    When a sibling sits on the same horizontal band (|Δfcp_y| < 240px):
+      - Short corner tag sibling (<= 16 chars, e.g. 'Sin filtro' / '无滤镜' / 'Antes'): allow 62% width.
+      - Full sentence sibling on the opposite half: allow 46% width.
+    """
+    if not all_subs or len(all_subs) < 2:
+        return None
+    s_id = sub.get("id")
+    s_start = float(sub.get("start", 0.0))
+    s_end = float(sub.get("end", 0.0))
+    s_y = float(sub.get("fcp_y", -415.0))
+    max_sib_chars = 0
+    has_same_band = False
+    for other in all_subs:
+        if other is sub or (s_id and other.get("id") == s_id):
+            continue
+        if not other.get("enabled", True):
+            continue
+        ov = min(s_end, float(other.get("end", 0.0))) - max(s_start, float(other.get("start", 0.0)))
+        if ov <= 0.15:
+            continue
+        o_y = float(other.get("fcp_y", -415.0))
+        if abs(s_y - o_y) < 240.0:
+            has_same_band = True
+            ov_other = (other.get("overrides") or {}).get(lang) or {}
+            txt = ov_other.get("text") if ov_other.get("text") is not None else (other.get("texts") or {}).get(lang, "")
+            if not txt:
+                txt = (other.get("texts") or {}).get("US", "") or (other.get("texts") or {}).get("CN", "")
+            for ln in str(txt).splitlines():
+                max_sib_chars = max(max_sib_chars, len(ln.strip()))
+    if not has_same_band:
+        return None
+    return 0.62 if max_sib_chars <= 16 else 0.46
+
+
 def compute_subtitle_layout(
     text: str,
     lang: str,
@@ -442,6 +485,7 @@ def compute_subtitle_layout(
     xml_font_size: Optional[float] = None,
     xml_font_weight: Optional[str] = None,
     xml_secondary_style: Optional[Dict[str, Any]] = None,
+    concurrent_box_pct: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Compute final lines, font size, pixel coordinates, anchor, and 3-color risk level."""
     raw_override = override
@@ -470,6 +514,7 @@ def compute_subtitle_layout(
             xml_font_size=xml_font_size,
             xml_font_weight=xml_font_weight,
             xml_secondary_style=xml_secondary_style,
+            concurrent_box_pct=concurrent_box_pct,
         )
         if not lay16["text"]:
             return lay16
@@ -563,9 +608,12 @@ def compute_subtitle_layout(
     if ratio == "16:9":
         scale_h = canvas_h / 1080.0
         base_size = base_1080 * scale_h * xml_size_mul
-        # Safe width box: narrower when two split-screen titles appear simultaneously
-        if concurrent_count >= 2:
-            max_box_w = canvas_w * 0.42
+        # Safe width box: only narrow when another subtitle truly competes on the SAME vertical band
+        if concurrent_box_pct is not None:
+            max_box_w = canvas_w * concurrent_box_pct
+        elif concurrent_count >= 2:
+            # Caller did not supply sibling positions (fallback): gentle 56% cap
+            max_box_w = canvas_w * 0.56
         else:
             is_side_custom = is_custom_pos and abs(fcp_x) > 150.0
             max_box_w = canvas_w * (0.48 if is_side_custom else 0.72)
@@ -632,16 +680,27 @@ def compute_subtitle_layout(
             sec_wt = str(xml_secondary_style.get("font_weight") or "Regular")
             prim_raw_lines = [ln.strip() for ln in prim_txt.splitlines() if ln.strip()]
             sec_raw_lines = [ln.strip() for ln in sec_txt.splitlines() if ln.strip()]
-            # Choose best scale so primary headline fits comfortably
-            for pct in (100, 95, 90, 85, 80, 78):
+            # 1. Try keeping primary explicit lines intact with at most gentle shrink (100% -> 95% -> 90%)
+            for pct in (100, 95, 90):
                 sz = base_size * (pct / 100.0)
                 if max_line_width(prim_raw_lines, sz) <= max_box_w:
                     chosen_size = sz
                     auto_scale_pct = pct
                     break
             else:
-                chosen_size = base_size * 0.78
-                auto_scale_pct = 78
+                # 2. Wrap overflowing primary lines starting at 100% so wrapped lines aren't needlessly crushed to 78%
+                for pct in (100, 95, 90, 85, 80, 78):
+                    sz = base_size * (pct / 100.0)
+                    cand_prim: List[str] = []
+                    for ln in prim_raw_lines:
+                        if measurer.width(ln, family, weight, sz) > max_box_w:
+                            cand_prim.extend(_wrap_semantic_n_lines(ln, lang, max_box_w, family, weight, sz, measurer))
+                        else:
+                            cand_prim.append(ln)
+                    if max_line_width(cand_prim, sz) <= max_box_w or pct == 78:
+                        chosen_size = sz
+                        auto_scale_pct = pct
+                        break
             sec_sz = max(14.0, round(chosen_size * sec_ratio, 1))
             final_prim: List[str] = []
             for ln in prim_raw_lines:
@@ -666,24 +725,29 @@ def compute_subtitle_layout(
     if mixed_handled:
         pass
     elif has_explicit_break:
-        # Respect explicit breaks; step down size only if any explicit line exceeds safe width
-        for pct in (100, 95, 90, 85, 80, 78):
+        # 1. Try keeping exact explicit lines intact with at most gentle shrink (100% -> 95% -> 90%)
+        for pct in (100, 95, 90):
             sz = base_size * (pct / 100.0)
             if max_line_width(explicit_lines, sz) <= max_box_w:
                 chosen_size = sz
                 auto_scale_pct = pct
                 break
         else:
-            chosen_size = base_size * 0.78
-            auto_scale_pct = 78
-            # Wrap overflowing explicit lines cleanly
-            wrapped = []
-            for ln in explicit_lines:
-                if measurer.width(ln, family, weight, chosen_size) > max_box_w:
-                    wrapped.extend(_wrap_semantic_n_lines(ln, lang, max_box_w, family, weight, chosen_size, measurer))
-                else:
-                    wrapped.append(ln)
-            chosen_lines = wrapped
+            # 2. An explicit line overflows even at 90%: wrap the overflowing line(s) at the LARGEST
+            #    fitting scale (starting from 100%!) instead of forcing 78% before wrapping!
+            for pct in (100, 95, 90, 85, 80, 78):
+                sz = base_size * (pct / 100.0)
+                wrapped = []
+                for ln in explicit_lines:
+                    if measurer.width(ln, family, weight, sz) > max_box_w:
+                        wrapped.extend(_wrap_semantic_n_lines(ln, lang, max_box_w, family, weight, sz, measurer))
+                    else:
+                        wrapped.append(ln)
+                if max_line_width(wrapped, sz) <= max_box_w or pct == 78:
+                    chosen_lines = wrapped
+                    chosen_size = sz
+                    auto_scale_pct = pct
+                    break
     else:
         single = explicit_lines[0]
         w_single = measurer.width(single, family, weight, base_size)
@@ -966,6 +1030,7 @@ def analyze_project_risks(
                 xml_font_size=sub.get("font_size"),
                 xml_font_weight=sub.get("font_weight"),
                 xml_secondary_style=sub.get("xml_secondary_style"),
+                concurrent_box_pct=compute_same_band_box_pct(sub, subtitles, lg),
             )
             # Also check vertical risk for CN (3:4) and US (3:4 & 9:16)
             worst_level = lay_16["risk_level"]
@@ -1009,6 +1074,7 @@ def analyze_project_risks(
     total_errors = sum(v["error"] for v in per_lang_counts.values())
     total_warns = sum(v["warn"] for v in per_lang_counts.values())
     return {
+        "layout_engine_ver": 2,
         "summary": {
             "errors": total_errors,
             "warnings": total_warns,
