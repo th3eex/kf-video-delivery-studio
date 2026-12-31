@@ -1,10 +1,18 @@
 {
   "app_name": "K&F Video Delivery Studio",
-  "version": "1.2.15",
-  "build": "20261224.8",
-  "release_date": "2026-12-24",
+  "version": "1.2.16",
+  "build": "20261231.1",
+  "release_date": "2026-12-31",
   "channel": "stable",
   "changelog": [
+    {
+      "version": "1.2.16",
+      "date": "2026-12-31",
+      "highlights": [
+        "修复 FCPXML 中位于画面正中心（0, 0）的字幕被错误解析到左下角的问题：FCP 基本字幕在正中心时会省略 <param name=\"位置\"/> 节点，现正确按 FCP 原生默认 (0, 0) 中心位置解析，并同步支持视频变换 <adjust-transform> 偏移与 <text-style alignment> 兜底",
+        "人工校对台「贴齐安全框」新增「中心」一键画面正中心居中定位按钮（水平+垂直正中，支持多选批量生效与同步全 7 语种），「全片对齐安全框」亦自动保留中心与右上/左上区域字幕位置"
+      ]
+    },
     {
       "version": "1.2.15",
       "date": "2026-12-24",

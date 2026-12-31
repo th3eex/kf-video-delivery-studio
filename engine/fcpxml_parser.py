@@ -449,9 +449,12 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
                     raw_texts.append(txt)
             if raw_texts:
                 full_text = "\n".join(raw_texts).strip()
-                # Extract position & alignment params
-                fcp_x, fcp_y = -760.0, -415.0
-                align = "left"
+                # Extract position & alignment params.
+                # In FCP Basic Title, default position is (0, 0) (exact screen center) and default
+                # alignment is "center". FCPXML omits <param name="位置"/> whenever a title sits at
+                # screen center (0, 0), so defaulting to (0.0, 0.0) restores exact centered titles!
+                fcp_x, fcp_y = 0.0, 0.0
+                align: Optional[str] = None
                 for p in elem.findall("param"):
                     pname = p.attrib.get("name", "")
                     pval = p.attrib.get("value", "")
@@ -464,12 +467,33 @@ def parse_timeline_file(path_str: str) -> Dict[str, Any]:
                             except ValueError:
                                 pass
                     elif pname in ("对齐", "Alignment") and pval:
-                        if "1" in pval or "中" in pval or "Center" in pval:
+                        if "1" in pval or "中" in pval or "center" in pval.lower():
                             align = "center"
-                        elif "2" in pval or "右" in pval or "Right" in pval:
+                        elif "2" in pval or "右" in pval or "right" in pval.lower():
                             align = "right"
                         else:
                             align = "left"
+
+                # Also honor Video Inspector Transform (<adjust-transform position="tx ty"/>) on <title>
+                # (FCPXML transform uses height-percentage units: 100 units = 1080px -> 1 unit = 10.8px)
+                adj_tf = elem.find("adjust-transform")
+                if adj_tf is not None and adj_tf.attrib.get("position"):
+                    tf_parts = adj_tf.attrib["position"].split()
+                    if len(tf_parts) >= 2:
+                        try:
+                            fcp_x += float(tf_parts[0]) * 10.8
+                            fcp_y += float(tf_parts[1]) * 10.8
+                        except ValueError:
+                            pass
+
+                if align is None:
+                    ts_align = None
+                    for ts_el in elem.findall(".//text-style-def/text-style"):
+                        a_attr = (ts_el.attrib.get("alignment") or "").strip().lower()
+                        if a_attr in ("left", "center", "right"):
+                            ts_align = a_attr
+                            break
+                    align = ts_align or "center"
 
                 # Parse ALL <text-style-def> definitions and per-run <text-style ref="..."> spans
                 def _norm_weight(face: str, bold_flag: str) -> str:

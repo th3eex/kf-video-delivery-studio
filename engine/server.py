@@ -944,12 +944,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                             fx, fy = float(sub["fcp_x"]), float(sub["fcp_y"])
                             al = sub.get("align", "left")
                             is_bot = fy <= -220.0
+                            is_top = fy >= 220.0
                             if al == "right" or fx > 260.0:
-                                snap = "bottom-right" if is_bot else "middle-right"
+                                snap = "bottom-right" if is_bot else ("top-right" if is_top else "middle-right")
                             elif al == "center" and abs(fx) <= 200.0:
-                                snap = "bottom-center" if is_bot else "top-center"
+                                snap = "bottom-center" if is_bot else ("top-center" if is_top else "center")
                             else:
-                                snap = "bottom-left" if is_bot else "middle-left"
+                                snap = "bottom-left" if is_bot else ("top-left" if is_top else "middle-left")
                         else:
                             # Vertical ratios default cleanly to top-center safe frame
                             snap = "top-center"

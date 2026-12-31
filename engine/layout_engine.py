@@ -567,7 +567,8 @@ def compute_subtitle_layout(
         if concurrent_count >= 2:
             max_box_w = canvas_w * 0.42
         else:
-            max_box_w = canvas_w * (0.48 if is_custom_pos else 0.72)
+            is_side_custom = is_custom_pos and abs(fcp_x) > 150.0
+            max_box_w = canvas_w * (0.48 if is_side_custom else 0.72)
     elif ratio == "3:4":
         # Benchmark 1500x2000 top-center title (~64-68px)
         base_size = base_1080 * (canvas_w / 1000.0) * 1.02 * xml_size_mul
@@ -775,6 +776,8 @@ def compute_subtitle_layout(
             "bottom-right":  (safe_right, safe_bottom, "right", "bottom-right"),
             "bottom-center": (canvas_w / 2.0, safe_bottom, "center", "bottom-center"),
             "middle-left":   (safe_left, canvas_h / 2.0, "left", "middle-left"),
+            "center":        (canvas_w / 2.0, canvas_h / 2.0, "center", "center"),
+            "middle-center": (canvas_w / 2.0, canvas_h / 2.0, "center", "center"),
             "middle-right":  (safe_right, canvas_h / 2.0, "right", "middle-right"),
             "top-center":    (canvas_w / 2.0, safe_top, "center", "top-center"),
             "top-left":      (safe_left, safe_top, "left", "top-left"),
@@ -861,7 +864,7 @@ def compute_subtitle_layout(
         if risk_level != "error":
             risk_level = "warn"
         risk_reasons.append(f"字号已自动微缩至 {auto_scale_pct}%")
-    if ratio == "16:9" and is_custom_pos:
+    if ratio == "16:9" and is_custom_pos and abs(fcp_x) > 150.0:
         if risk_level == "safe":
             risk_level = "warn"
         risk_reasons.append("非底部自定义位置（侧边避让镜头），建议预览确认不遮挡产品")
